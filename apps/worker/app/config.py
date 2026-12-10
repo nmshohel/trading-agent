@@ -36,6 +36,10 @@ class WorkerConfig(BaseSettings):
     max_trades_per_symbol_per_day: int = Field(default=3, ge=1, le=20)
     symbol_cooldown_minutes: int = Field(default=15, ge=0, le=240)
 
+    # Optional Telegram alerts (leave empty to disable)
+    telegram_bot_token: str = Field(default="")
+    telegram_chat_id: str = Field(default="")
+
     openai_api_key: str = Field(default="")
     openai_model: str = Field(default="gpt-4o-mini")
     ai_timeout_seconds: float = Field(default=5.0, gt=0.5, le=30.0)

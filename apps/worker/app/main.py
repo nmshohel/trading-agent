@@ -28,6 +28,11 @@ from app.market.instruments import (
 )
 from app.monitoring.health import build_heartbeat_payload, sync_and_heartbeat
 from app.monitoring.logging import get_logger
+from app.monitoring.telegram import (
+    ClosedPositionWatcher,
+    TelegramNotifier,
+    build_notifier,
+)
 from app.mt5.account import AccountVerificationError, verify_account
 from app.mt5.client import MT5Client, MT5ConnectionError
 from app.mt5.execution import _build_risk_snapshot, reconcile_stuck_states
@@ -186,6 +191,7 @@ def run_multi_symbol_scan(
     scanned_dedup_keys: set[str],
     symbol_last_trade_at: dict[str, datetime],
     now_utc: datetime | None = None,
+    notifier: TelegramNotifier | None = None,
 ) -> int:
     """Scan `symbols` on their newest closed M3 candle (M15 bias, M5 setup, M3 entry).
 
@@ -194,6 +200,19 @@ def run_multi_symbol_scan(
     if not symbols:
         return 0
     runtime = api.get_runtime_state()
+    if notifier is not None:
+        notifier.state_flag(
+            "killSwitch",
+            bool(runtime.get("killSwitchActive")),
+            on_text="🛑 <b>Kill switch ACTIVE</b> — new trades are blocked",
+            off_text="✅ Kill switch released — trading resumed",
+        )
+        notifier.state_flag(
+            "paused",
+            bool(runtime.get("isPaused")),
+            on_text="⏸️ <b>Trading paused</b>",
+            off_text="▶️ Trading resumed",
+        )
     if runtime.get("killSwitchActive") or runtime.get("isPaused"):
         return 0
 
@@ -341,6 +360,12 @@ def run_multi_symbol_scan(
                     OpenExposure(symbol=symbol, direction=str(proposal.get("direction")))
                 )
                 created_count += 1
+                if notifier is not None:
+                    notifier.proposal_created(
+                        symbol=symbol,
+                        strategy=strategy.name,
+                        proposal={**proposal, **(created.get("signal") or {})},
+                    )
                 logger.info(
                     "Multi-symbol scanner created proposal",
                     extra={
@@ -545,6 +570,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     throttlers: dict[str, QuoteThrottler] = {}
     tracker = CandleSyncTracker()
+    notifier = build_notifier(config)
+    close_watcher = ClosedPositionWatcher(
+        magic=config.mt5_magic_number, symbols=config.symbol_list
+    )
 
     stopping = False
 
@@ -571,6 +600,10 @@ def main(argv: list[str] | None = None) -> int:
             run_once(config, client, api, pubsub, throttlers, tracker)
             return 0
 
+        notifier.worker_started(
+            symbols=config.symbol_list, mode=config.mt5_account_mode
+        )
+
         try:
             stream.ensure_group()
         except Exception as exc:
@@ -590,6 +623,7 @@ def main(argv: list[str] | None = None) -> int:
         last_full_sync = 0.0
         last_pos_sync = 0.0
         last_reconcile = time.monotonic()
+        last_close_watch = 0.0
         last_scanned: dict[str, datetime] = {}
         symbol_last_trade_at: dict[str, datetime] = {}
         scanned_dedup_keys: set[str] = set()
@@ -644,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
                         symbols=due,
                         scanned_dedup_keys=scanned_dedup_keys,
                         symbol_last_trade_at=symbol_last_trade_at,
+                        notifier=notifier,
                     )
                     for sym in due:
                         last_scanned[sym] = latest_by_symbol[sym]
@@ -657,6 +692,7 @@ def main(argv: list[str] | None = None) -> int:
                         locks=locks,
                         config=config,
                         block_ms=250,
+                        notifier=notifier,
                     )
                     for outcome in outcomes:
                         logger.info(
@@ -668,6 +704,19 @@ def main(argv: list[str] | None = None) -> int:
                         "Command consumer poll error",
                         extra={"extra_data": {"error": str(exc)}},
                     )
+
+                if notifier.enabled and broker_account_id and (
+                    now - last_close_watch >= 3.0
+                ):
+                    last_close_watch = now
+                    try:
+                        for closed in close_watcher.poll(client):
+                            notifier.position_closed(closed)
+                    except Exception as exc:
+                        logger.warning(
+                            "Closed-position watcher error",
+                            extra={"extra_data": {"error": str(exc)}},
+                        )
 
                 if now - last_reconcile >= 45.0:
                     reconcile_stuck_states(client=client, api=api, config=config)
@@ -682,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
                     "MT5 verification failed (fail-closed)",
                     extra={"extra_data": {"error": str(exc)}},
                 )
+                notifier.error("mt5", f"MT5 verification failed: {exc}")
                 try:
                     api.send_heartbeat(
                         build_heartbeat_payload(
@@ -699,12 +749,19 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 except Exception:
                     logger.exception("Failed to report MT5 error to internal API")
-            except Exception:
+            except Exception as exc:
                 logger.exception("Unexpected error in worker loop")
+                notifier.error(
+                    f"loop:{type(exc).__name__}",
+                    f"Unexpected error in worker loop: {type(exc).__name__}",
+                )
 
             time.sleep(max(0.25, args.poll_interval))
         return 0
     finally:
+        if not args.once:
+            notifier.worker_stopped()
+        notifier.close()
         client.shutdown()
         stream.close()
         locks.close()

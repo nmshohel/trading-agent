@@ -84,3 +84,27 @@ cd apps\worker
 
 Prints trades/day, win rate, total R, max consecutive losses, max drawdown (R) and
 per-symbol / per-grade breakdowns. Run it before trusting the strategy with real money.
+
+## Telegram alerts (optional)
+
+The worker can send a Telegram message for:
+
+- each new signal or proposal (symbol, direction, entry, SL, TP, lots, RR, grade)
+- each order fill or rejection
+- each closed bot position, whether by TP, SL or a manual close, with the net P/L
+- the kill switch or pause turning on or off
+- MT5 and worker-loop errors (each error at most once per 10 minutes)
+
+To set it up:
+
+1. In Telegram, message **@BotFather**, send `/newbot` and copy the bot token.
+2. Send any message to your new bot. Then open
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `result[0].message.chat.id`.
+3. Add both values to `apps/worker/.env`. This file is never committed.
+   ```
+   TELEGRAM_BOT_TOKEN=123456:ABC...
+   TELEGRAM_CHAT_ID=123456789
+   ```
+4. Restart the worker. It sends "Trading worker started" when the alerts are working.
+
+Messages are sent on a background thread. If Telegram fails, the worker logs a warning and keeps trading. The token is never written to the logs.

@@ -195,6 +195,17 @@ def run_market_scan(
     }
     result = api.create_proposal(payload)
     poi_key = candidate.indicators.get("setupKey") or candidate.indicators.get("poiKey")
-    if isinstance(result, dict) and poi_key:
-        result["poiKey"] = str(poi_key)
+    if isinstance(result, dict):
+        if poi_key:
+            result["poiKey"] = str(poi_key)
+        result["signal"] = {
+            "direction": candidate.direction,
+            "entry": payload["entry"],
+            "stopLoss": payload["stopLoss"],
+            "takeProfit": payload["takeProfit"],
+            "volume": payload["volume"],
+            "riskReward": payload["rewardRisk"],
+            "grade": candidate.indicators.get("grade"),
+            "status": payload["status"],
+        }
     return result
