@@ -4,7 +4,7 @@
  *   pnpm db:scalper
  *
  * - Upserts smc_scalper_v1, cisd_v1, turtle_soup_v1 and crt_v1; only those marked
- *   isActive in scalper-profile.ts (currently cisd_v1) are switched on. The worker then
+ *   isActive in scalper-profile.ts (currently cisd_v1 + smc_scalper_v1) are switched on. The worker then
  *   ignores the legacy XAUUSD strategies. Toggle any of them from the Settings page.
  * - Applies 0.50% risk, 7 trades/day, 3 positions (1 per symbol), 2% daily / 5% weekly limits
  * - Enables DEMO auto-execute ONLY when no account is LIVE or LIVE-unlocked

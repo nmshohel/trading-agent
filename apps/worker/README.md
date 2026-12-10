@@ -58,9 +58,9 @@ Backtest any combination: `--strategies cisd_v1,crt_v1` or `--strategies all`.
 
 | Set (2R target) | Trades/day | Win rate | Total | Max losing streak | Max DD |
 |-----------------|-----------:|---------:|------:|------------------:|-------:|
-| `cisd_v1` only (**active by default**) | 1.92 | 36.0% | **+10.0R** | 8 | 13.0R |
+| `cisd_v1` only | 1.92 | 36.0% | **+10.0R** | 8 | 13.0R |
 | `smc_scalper_v1` only | 0.68 | 34.1% | +1.0R | 8 | 9.0R |
-| `smc_scalper_v1` + `cisd_v1` | 2.38 | 33.5% | +1.0R | 8 | 20.0R |
+| `smc_scalper_v1` + `cisd_v1` (**active by default**) | 2.38 | 33.5% | +1.0R | 8 | 20.0R |
 | all four | 6.06 | 31.7% | +17.3R | 12 | 31.7R |
 
 Lower targets raise the win rate but lose money after spread (all four at 1R:
@@ -71,7 +71,7 @@ their own in every 90-day run. In the CISD-only run, BTC lost −6R while Silver
 ### Switching an existing database to the scalper profile
 
 ```powershell
-pnpm db:scalper   # seeds all 4 strategies, activates cisd_v1 only (see below), 0.50% risk, 7 trades/day, 3 positions,
+pnpm db:scalper   # seeds all 4 strategies, activates cisd_v1 + smc_scalper_v1, 0.50% risk, 7 trades/day, 3 positions,
                   # 2% daily / 5% weekly loss limits, DEMO auto-execute (never on LIVE)
 ```
 
