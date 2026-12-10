@@ -16,12 +16,14 @@ MAX_REASONABLE_OFFSET_SECONDS = 14 * 3600
 
 # Official MetaTrader5 TIMEFRAME_* integer constants
 TIMEFRAME_MAP: dict[str, int] = {
+    "M1": 1,
+    "M3": 3,
     "M5": 5,
     "M15": 15,
     "H1": 16385,
 }
 
-SupportedTimeframe = Literal["M5", "M15", "H1"]
+SupportedTimeframe = Literal["M1", "M3", "M5", "M15", "H1"]
 
 
 class LiveQuote(BaseModel):

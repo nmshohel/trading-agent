@@ -98,6 +98,8 @@ export interface AppDependencies {
 const LATEST_QUOTE_REDIS_KEY = "market:latest_quote";
 let inMemoryHeartbeat: HeartbeatPayload | null = null;
 let inMemoryLatestQuote: LatestQuoteRecord | null = null;
+const inMemoryQuotesBySymbol = new Map<string, LatestQuoteRecord>();
+const quoteKeyFor = (symbol: string) => `${LATEST_QUOTE_REDIS_KEY}:${symbol}`;
 
 function createPrismaAuthStore(): AuthStore {
   return {
@@ -221,6 +223,39 @@ async function countTodayOpenTrades(
   return ordersCount + inFlightProposalsCount;
 }
 
+async function countTodayTradesBySymbol(
+  brokerAccountId: string,
+  now = new Date(),
+): Promise<Record<string, number>> {
+  const start = utcStartOfDay(now);
+  const [orders, proposals] = await Promise.all([
+    prisma.tradeOrder.groupBy({
+      by: ["symbol"],
+      where: {
+        brokerAccountId,
+        actionType: "OPEN",
+        status: { in: ["REQUESTED", "ACCEPTED", "PARTIALLY_FILLED", "FILLED"] },
+        createdAt: { gte: start },
+      },
+      _count: { _all: true },
+    }),
+    prisma.tradeProposal.groupBy({
+      by: ["symbol"],
+      where: {
+        brokerAccountId,
+        status: { in: ["APPROVED", "EXECUTING"] },
+        createdAt: { gte: start },
+      },
+      _count: { _all: true },
+    }),
+  ]);
+  const counts: Record<string, number> = {};
+  for (const row of [...orders, ...proposals]) {
+    counts[row.symbol] = (counts[row.symbol] ?? 0) + row._count._all;
+  }
+  return counts;
+}
+
 function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
   return {
     async getRuntimeState() {
@@ -241,8 +276,9 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
       let dailySnapshot = null;
       let weeklySnapshot = null;
       let dailyTradesCount = 0;
+      let dailyTradesBySymbol: Record<string, number> = {};
       if (account) {
-        [dailySnapshot, weeklySnapshot, dailyTradesCount] = await Promise.all([
+        [dailySnapshot, weeklySnapshot, dailyTradesCount, dailyTradesBySymbol] = await Promise.all([
           prisma.dailyRiskSnapshot.findFirst({
             where: { brokerAccountId: account.id },
             orderBy: { date: "desc" },
@@ -252,6 +288,7 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
             orderBy: { weekStart: "desc" },
           }),
           countTodayOpenTrades(account.id, now),
+          countTodayTradesBySymbol(account.id, now),
         ]);
       }
 
@@ -269,6 +306,7 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
           Boolean(settings?.killSwitchActive) || redisKillSwitch,
         isPaused: Boolean(settings?.isPaused),
         dailyTradesCount,
+        dailyTradesBySymbol,
         maxDailyTrades: settings?.maxDailyTrades ?? 5,
         settings,
         strategies,
@@ -384,9 +422,11 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
         indicators: payload.indicators,
       };
       inMemoryLatestQuote = latest;
+      inMemoryQuotesBySymbol.set(latest.symbol, latest);
       try {
         await ensureRedisConnected();
         await redis.set(LATEST_QUOTE_REDIS_KEY, JSON.stringify(latest), "EX", 120);
+        await redis.set(quoteKeyFor(latest.symbol), JSON.stringify(latest), "EX", 120);
       } catch {
         // Non-fatal cache write
       }
@@ -1103,7 +1143,9 @@ function createPrismaMarketRepo(): MarketQueryRepository {
     async getLatestQuote(symbol) {
       try {
         await ensureRedisConnected();
-        const raw = await redis.get(LATEST_QUOTE_REDIS_KEY);
+        const raw = await redis.get(
+          symbol ? quoteKeyFor(symbol) : LATEST_QUOTE_REDIS_KEY,
+        );
         if (raw) {
           const parsed = JSON.parse(raw) as LatestQuoteRecord;
           if (!symbol || parsed.symbol === symbol) {
@@ -1112,6 +1154,9 @@ function createPrismaMarketRepo(): MarketQueryRepository {
         }
       } catch {
         // Fallback to in-memory or DB snapshot
+      }
+      if (symbol && inMemoryQuotesBySymbol.has(symbol)) {
+        return inMemoryQuotesBySymbol.get(symbol) ?? null;
       }
       if (inMemoryLatestQuote && (!symbol || inMemoryLatestQuote.symbol === symbol)) {
         return inMemoryLatestQuote;
@@ -1187,8 +1232,12 @@ export function startRedisSseBridge(sseHub: SseHub, redisUrl = env.REDIS_URL) {
                 ? d.quoteTime
                 : parsed.data.timestamp,
           };
+          inMemoryQuotesBySymbol.set(latest.symbol, latest);
           void redis
             .set(LATEST_QUOTE_REDIS_KEY, JSON.stringify(latest), "EX", 120)
+            .catch(() => {});
+          void redis
+            .set(quoteKeyFor(latest.symbol), JSON.stringify(latest), "EX", 120)
             .catch(() => {});
         }
       }

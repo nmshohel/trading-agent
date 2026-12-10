@@ -12,6 +12,11 @@ from pydantic import BaseModel
 from app.api_client import WorkerApiClient
 from app.config import WorkerConfig
 from app.market.features import parse_blackouts
+from app.market.instruments import (
+    effective_deviation_points,
+    effective_max_spread,
+    resolve_instrument_profile,
+)
 from app.mt5.account import (
     AccountVerificationError,
     verify_account,
@@ -250,8 +255,29 @@ def execute_approved_proposal(
         if quote is None:
             return _fail_execution("Unable to fetch fresh MT5 tick before execution")
 
-        open_positions = client.positions_get(symbol=symbol_specs.symbol) or []
         settings = runtime.get("settings") or {}
+        profile = resolve_instrument_profile(symbol_specs.symbol)
+        traded_symbols = set(config.symbol_list) | {symbol_specs.symbol}
+        open_positions = [
+            p
+            for p in (client.positions_get() or [])
+            if str(getattr(p, "symbol", symbol_specs.symbol)) in traded_symbols
+        ]
+        symbol_positions = [
+            p
+            for p in open_positions
+            if str(getattr(p, "symbol", symbol_specs.symbol)) == symbol_specs.symbol
+        ]
+        deviation_points = effective_deviation_points(
+            profile, int(settings.get("maxDeviationPoints", 30)), symbol_specs.point
+        )
+        # The proposal being executed is itself counted as an in-flight trade by the API
+        # (APPROVED/EXECUTING), so exclude it from the "already used" daily counters.
+        daily_used = max(0, int(runtime.get("dailyTradesCount", 0)) - 1)
+        symbol_used = max(
+            0,
+            int((runtime.get("dailyTradesBySymbol") or {}).get(symbol_specs.symbol, 0)) - 1,
+        )
 
         # Step 7: Full deterministic risk & price-deviation revalidation
         risk_ctx = PreTradeRiskContext(
@@ -267,12 +293,19 @@ def execute_approved_proposal(
             is_paused=bool(runtime.get("isPaused", False)),
             risk_percent=Decimal(str(settings.get("riskPercent", "0.25"))),
             min_reward_risk=Decimal(str(settings.get("minRewardRisk", "2.00"))),
-            max_spread=Decimal(str(settings.get("maxSpread", "0.50"))),
-            max_deviation_points=int(settings.get("maxDeviationPoints", 30)),
+            max_spread=effective_max_spread(
+                profile, Decimal(str(settings.get("maxSpread", "0.50")))
+            ),
+            max_deviation_points=deviation_points,
             commission_per_lot=Decimal(str(settings.get("commissionPerLot", "0.00"))),
             open_positions_count=len(open_positions),
             max_open_positions=int(settings.get("maxPositions", 1)),
-            daily_trades_count=int(runtime.get("dailyTradesCount", 0)),
+            symbol_open_positions_count=len(symbol_positions),
+            symbol_daily_trades_count=symbol_used,
+            max_trades_per_symbol=config.max_trades_per_symbol_per_day,
+            weekend_closed=profile.weekend_closed,
+            enforce_rollover=profile.enforce_rollover,
+            daily_trades_count=daily_used,
             max_daily_trades=int(settings.get("maxDailyTrades", 5)),
             check_pending_limit=False,
             blackouts=parse_blackouts(runtime.get("blackouts") or []),
@@ -290,7 +323,7 @@ def execute_approved_proposal(
 
         # Step 8: Build TRADE_ACTION_DEAL with dynamic filling_mode, magic, comment & mandatory SL
         live_price = quote.ask if direction == "BUY" else quote.bid
-        deviation = int(settings.get("maxDeviationPoints", 30))
+        deviation = deviation_points
         req = {
             "action": TRADE_ACTION_DEAL,
             "symbol": symbol_specs.symbol,
@@ -459,13 +492,17 @@ def execute_manual_close(
         runtime = api.get_runtime_state()
         broker_account_id = str((runtime.get("account") or {}).get("id") or "unknown")
         settings = runtime.get("settings") or {}
-        deviation = int(settings.get("maxDeviationPoints", 30))
         ticket = int(cmd.payload.brokerPositionId)
         comment = close_comment(cmd.payload.positionId)
 
         client.ensure_connected()
         verify_account(client, config, require_trade_allowed=True)
         symbol_specs = verify_symbol(client, cmd.payload.symbol)
+        deviation = effective_deviation_points(
+            resolve_instrument_profile(symbol_specs.symbol),
+            int(settings.get("maxDeviationPoints", 30)),
+            symbol_specs.point,
+        )
 
         positions = client.positions_get(ticket=ticket) or []
         if not positions:

@@ -1,8 +1,10 @@
 import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { PrismaClient, AiFallbackMode, UserRole } from "@prisma/client";
+import { SMC_SCALPER_PARAMETERS } from "./scalper-profile";
 
 const prisma = new PrismaClient();
+
 
 async function main() {
   const ownerEmail = process.env.OWNER_EMAIL ?? "owner@local.dev";
@@ -27,10 +29,11 @@ async function main() {
     await prisma.tradingSettings.create({
       data: {
         symbol: process.env.MT5_SYMBOL ?? "XAUUSDc",
-        riskPercent: "0.25",
-        dailyLossLimit: "1.00",
-        weeklyLossLimit: "2.00",
-        maxPositions: 1,
+        riskPercent: "0.50",
+        dailyLossLimit: "2.00",
+        weeklyLossLimit: "5.00",
+        maxPositions: 3,
+        maxDailyTrades: 7,
         maxPendingProposals: 3,
         minRewardRisk: "2.00",
         maxSpread: "0.50",
@@ -111,6 +114,23 @@ async function main() {
         enableWave5: true,
         enableAbc: true,
       },
+    },
+  });
+
+  await prisma.strategy.upsert({
+    where: {
+      name_version: {
+        name: "smc_scalper_v1",
+        version: "1.0.0",
+      },
+    },
+    update: {},
+    create: {
+      name: "smc_scalper_v1",
+      version: "1.0.0",
+      timeframe: "M3",
+      isActive: true,
+      parameters: SMC_SCALPER_PARAMETERS,
     },
   });
 

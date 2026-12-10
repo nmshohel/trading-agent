@@ -19,8 +19,13 @@ def run_position_sync(
     broker_account_id: str,
     server_offset_seconds: int,
 ) -> int:
-    """Read live MT5 positions for configured symbol and sync to API."""
-    mt5_positions = client.positions_get(symbol=config.mt5_symbol) or []
+    """Read live MT5 positions for all traded symbols and sync to API."""
+    traded = set(config.symbol_list)
+    mt5_positions = [
+        p
+        for p in (client.positions_get() or [])
+        if str(getattr(p, "symbol", config.mt5_symbol)) in traded
+    ]
     payload_items: list[dict[str, Any]] = []
 
     for pos in mt5_positions:

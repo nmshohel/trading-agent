@@ -5,7 +5,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Personal AI Forex Trading Agent",
-  description: "Semi-automatic XAUUSD decision-support & execution dashboard",
+  description: "Gold · Silver · Bitcoin SMC trading agent dashboard",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -14,6 +14,7 @@ interface TradingSettings {
   maxSpread: string;
   maxDeviationPoints: number;
   maxDailyTrades?: number;
+  maxPositions?: number;
   commissionPerLot: string;
   approvalExpirySeconds: number;
   postRejectionCooldownMinutes: number;
@@ -255,8 +256,8 @@ export default function SettingsPage() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-300 max-w-2xl">
-                      When enabled on a <strong>DEMO</strong> account, valid M15
-                      strategy setups are automatically approved and executed
+                      When enabled on a <strong>DEMO</strong> account, valid SMC
+                      scalper setups (M15/M5 analysis, M3 entry) are automatically approved and executed
                       with mandatory Stop Loss, Take Profit, and full risk
                       validation. <strong>LIVE accounts are hard-locked</strong>{" "}
                       to manual human approval and automatically disable this
@@ -345,6 +346,54 @@ export default function SettingsPage() {
                         setRiskPatch((p) => ({
                           ...p,
                           maxDailyTrades: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">
+                      Max Open Positions (1 – 3, one per symbol)
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3}
+                      defaultValue={s.maxPositions ?? 1}
+                      onChange={(e) =>
+                        setRiskPatch((p) => ({
+                          ...p,
+                          maxPositions: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">
+                      Daily Loss Limit % (0.25 – 5.00)
+                    </span>
+                    <input
+                      defaultValue={s.dailyLossLimit}
+                      onChange={(e) =>
+                        setRiskPatch((p) => ({
+                          ...p,
+                          dailyLossLimit: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400">
+                      Weekly Loss Limit % (0.50 – 10.00)
+                    </span>
+                    <input
+                      defaultValue={s.weeklyLossLimit}
+                      onChange={(e) =>
+                        setRiskPatch((p) => ({
+                          ...p,
+                          weeklyLossLimit: e.target.value,
                         }))
                       }
                       className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono"

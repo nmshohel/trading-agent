@@ -1,4 +1,4 @@
-"""Versioned prompt templates for structured XAUUSD setup explanation & advisory veto."""
+"""Versioned prompt templates for structured multi-asset setup explanation & advisory veto."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ from typing import Any
 from app.risk.validator import RiskValidationResult
 from app.strategy.signal import SetupCandidate
 
-PROMPT_VERSION = "v1.0"
+PROMPT_VERSION = "v2.0"
 
-SYSTEM_PROMPT = """You are a conservative trading-setup reviewer for a personal XAUUSD
-semi-automatic trading assistant.
+SYSTEM_PROMPT = """You are a senior, conservative intraday trading-setup reviewer for a personal
+multi-asset (Gold XAUUSD, Silver XAGUSD, Bitcoin BTCUSD) scalping assistant that uses
+Smart Money Concepts: M15 directional bias, M5 point-of-interest (order block / fair
+value gap) with liquidity sweeps, and an M3 change-of-character entry trigger.
 
 STRICT RULES:
 1. A deterministic rule-based strategy and risk engine have ALREADY calculated
@@ -28,7 +30,11 @@ STRICT RULES:
      "invalidation_notes": [1 to 6 concise invalidation conditions]
    }
 4. Recommend "VETO" if the context shows clear exhaustion, conflicting structure,
-   or unfavorable risk-to-noise conditions.
+   or unfavorable risk-to-noise conditions. Consider instrument character: Silver
+   and Bitcoin are more volatile than Gold, so a thin confluence score deserves
+   more scrutiny on them.
+5. The "grade" and "score" fields come from the deterministic engine; never
+   upgrade a setup beyond the evidence provided.
 """
 
 
@@ -65,7 +71,8 @@ def build_review_messages(
         {
             "role": "user",
             "content": (
-                "Review this deterministic XAUUSD candidate setup and respond strictly in JSON:\n"
+                f"Review this deterministic {candidate.symbol} candidate setup "
+                "and respond strictly in JSON:\n"
                 + json.dumps(user_payload, indent=2)
             ),
         },

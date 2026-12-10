@@ -29,6 +29,12 @@ class WorkerConfig(BaseSettings):
     mt5_account_type: Literal["STANDARD", "CENT"] = Field(default="CENT")
     mt5_symbol: str = Field(default="XAUUSDc", min_length=1)
     mt5_magic_number: int = Field(default=260101, gt=0)
+    # Comma-separated list of symbols to scan & trade. Empty -> only MT5_SYMBOL.
+    mt5_symbols: str = Field(default="")
+
+    # Multi-symbol scalping guards
+    max_trades_per_symbol_per_day: int = Field(default=3, ge=1, le=20)
+    symbol_cooldown_minutes: int = Field(default=15, ge=0, le=240)
 
     openai_api_key: str = Field(default="")
     openai_model: str = Field(default="gpt-4o-mini")
@@ -36,3 +42,17 @@ class WorkerConfig(BaseSettings):
     ai_fallback_mode: Literal["DETERMINISTIC_ONLY", "SKIP"] = Field(
         default="DETERMINISTIC_ONLY"
     )
+
+    @property
+    def symbol_list(self) -> list[str]:
+        """Ordered, de-duplicated symbols to trade (primary MT5_SYMBOL always first)."""
+        ordered = [self.mt5_symbol] + [
+            s.strip() for s in self.mt5_symbols.split(",") if s.strip()
+        ]
+        seen: set[str] = set()
+        result: list[str] = []
+        for sym in ordered:
+            if sym not in seen:
+                seen.add(sym)
+                result.append(sym)
+        return result

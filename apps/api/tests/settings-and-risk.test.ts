@@ -162,12 +162,12 @@ describe("Phase 4 API: trading settings bounds & weekly loss limit manual reset"
       .send({ riskPercent: "2.50" });
     expect(highRisk.status).toBe(400);
 
-    // Reject maxPositions > 1 in v1
+    // Reject maxPositions > 3 (max one position per Gold/Silver/BTC)
     const multiPos = await request(app)
       .patch("/api/v1/settings/trading")
       .set("Cookie", [`ta_session=${sessionToken}`])
       .set("x-csrf-token", csrfToken)
-      .send({ maxPositions: 3 });
+      .send({ maxPositions: 4 });
     expect(multiPos.status).toBe(400);
 
     // Valid update up to 2.00% succeeds and logs audit

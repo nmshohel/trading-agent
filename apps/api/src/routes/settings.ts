@@ -20,7 +20,7 @@ export const UpdateTradingSettingsSchema = z
     riskPercent: DecimalStringSchema(0.05, 2.0).optional(),
     dailyLossLimit: DecimalStringSchema(0.25, 5.0).optional(),
     weeklyLossLimit: DecimalStringSchema(0.5, 10.0).optional(),
-    maxPositions: z.number().int().min(1).max(1).optional(), // Strictly 1 in v1
+    maxPositions: z.number().int().min(1).max(3).optional(), // 1 per symbol (Gold/Silver/BTC)
     maxDailyTrades: z.number().int().min(1).max(20).optional(),
     maxPendingProposals: z.number().int().min(1).max(5).optional(),
     minRewardRisk: DecimalStringSchema(1.5, 5.0).optional(),

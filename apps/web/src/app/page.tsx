@@ -112,7 +112,7 @@ export default function DashboardPage() {
               <div>
                 <h1 className="text-2xl font-bold">Trading Dashboard</h1>
                 <p className="text-xs text-slate-400">
-                  Exness MT5 · Semi-Automatic XAUUSD · Capital-Preservation First
+                  Exness MT5 · Gold · Silver · Bitcoin · SMC Scalper · Capital-Preservation First
                 </p>
               </div>
 
@@ -274,7 +274,7 @@ export default function DashboardPage() {
                 <span>
                   {latestQuote
                     ? `Live ${latestQuote.symbol}: Bid ${latestQuote.bid} / Ask ${latestQuote.ask} (Spread ${latestQuote.spread})`
-                    : "Awaiting live XAUUSD quote from MT5 worker"}
+                    : "Awaiting live quote from MT5 worker"}
                 </span>
               </div>
               <Link

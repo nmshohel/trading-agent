@@ -19,7 +19,7 @@ class SetupCandidate(BaseModel):
     strategy_name: str
     strategy_version: str
     symbol: str
-    timeframe: Literal["M5", "M15", "H1"] = "M15"
+    timeframe: Literal["M1", "M3", "M5", "M15", "H1"] = "M15"
     direction: TradeDirection
     order_type: Literal["MARKET"] = "MARKET"
     candle_time: datetime
@@ -35,9 +35,10 @@ class SetupCandidate(BaseModel):
 
 class StrategyContext(BaseModel):
     symbol: str
-    h1_bars: list[CandleBar]
+    h1_bars: list[CandleBar] = Field(default_factory=list)
     m15_bars: list[CandleBar]
     m5_bars: list[CandleBar] = Field(default_factory=list)
+    m3_bars: list[CandleBar] = Field(default_factory=list)
     current_bid: Decimal
     current_ask: Decimal
     max_spread: Decimal
@@ -46,6 +47,8 @@ class StrategyContext(BaseModel):
     allowed_sessions: list[str] = Field(default_factory=lambda: ["LONDON", "NEW_YORK"])
     rollover_start_utc: str = "21:00"
     rollover_end_utc: str = "22:00"
+    enforce_rollover: bool = True
+    weekend_closed: bool = True
     cooldown_until: datetime | None = None
     existing_dedup_keys: set[str] = Field(default_factory=set)
 

@@ -19,7 +19,8 @@
     "db:push": "pnpm --filter @trading-agent/api db:push",
     "db:seed": "pnpm --filter @trading-agent/api db:seed",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
-    "infra:down": "docker compose -f infra/docker-compose.yml down"
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "db:scalper": "pnpm --filter @trading-agent/api db:scalper"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

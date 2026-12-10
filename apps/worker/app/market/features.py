@@ -15,6 +15,8 @@ SESSION_UTC_HOURS: dict[str, tuple[int, int]] = {
     "ASIAN": (0, 8),
     "LONDON": (7, 16),
     "NEW_YORK": (12, 21),
+    "LONDON_NY_OVERLAP": (12, 16),
+    "ALL": (0, 24),
 }
 
 

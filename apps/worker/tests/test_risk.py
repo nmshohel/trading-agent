@@ -278,3 +278,72 @@ def test_validate_pre_trade_passes_valid_cent_setup_and_blocks_all_hazards() -> 
     )
     assert pos_res.approved is False
     assert "MAX_POSITIONS_REACHED" in pos_res.rejection_codes
+
+
+def test_multi_symbol_limits_and_crypto_weekend_rules() -> None:
+    client = MT5Client(mt5_module=FakeMT5Risk(contract_size=100.0, margin_per_lot=150.0))
+    now = datetime(2026, 11, 4, 13, 0, 0, tzinfo=UTC)  # Wednesday
+    quote = LiveQuote(
+        symbol="XAUUSDc",
+        bid=Decimal("2650.00"),
+        ask=Decimal("2650.20"),
+        spread=Decimal("0.20"),
+        quote_time=now - timedelta(seconds=2),
+    )
+    base = PreTradeRiskContext(
+        account=_account(),
+        symbol_specs=_specs("XAUUSDc"),
+        quote=quote,
+        direction="BUY",
+        entry_reference=Decimal("2650.20"),
+        stop_loss=Decimal("2645.20"),
+        take_profit=Decimal("2660.20"),
+        now_utc=now,
+        risk_percent=Decimal("0.50"),
+        open_positions_count=2,
+        max_open_positions=3,
+    )
+    assert validate_pre_trade(client, base).approved is True
+
+    # A second position on the SAME symbol is blocked even under the global cap
+    same = validate_pre_trade(
+        client, base.model_copy(update={"symbol_open_positions_count": 1})
+    )
+    assert "SYMBOL_POSITION_OPEN" in same.rejection_codes
+
+    # Per-symbol daily cap
+    cap = validate_pre_trade(
+        client,
+        base.model_copy(
+            update={"symbol_daily_trades_count": 3, "max_trades_per_symbol": 3}
+        ),
+    )
+    assert "SYMBOL_DAILY_TRADE_LIMIT" in cap.rejection_codes
+
+    # Saturday: metals closed, crypto profile (weekend_closed=False) allowed
+    sat = now + timedelta(days=3)
+    sat_quote = quote.model_copy(update={"quote_time": sat - timedelta(seconds=2)})
+    closed = validate_pre_trade(
+        client, base.model_copy(update={"now_utc": sat, "quote": sat_quote})
+    )
+    assert "MARKET_CLOSED" in closed.rejection_codes
+    crypto = validate_pre_trade(
+        client,
+        base.model_copy(
+            update={"now_utc": sat, "quote": sat_quote, "weekend_closed": False}
+        ),
+    )
+    assert "MARKET_CLOSED" not in crypto.rejection_codes
+
+    # Rollover is skipped for 24/7 crypto
+    roll = now.replace(hour=21, minute=30)
+    roll_quote = quote.model_copy(update={"quote_time": roll - timedelta(seconds=2)})
+    assert "ROLLOVER_BLACKOUT" in validate_pre_trade(
+        client, base.model_copy(update={"now_utc": roll, "quote": roll_quote})
+    ).rejection_codes
+    assert "ROLLOVER_BLACKOUT" not in validate_pre_trade(
+        client,
+        base.model_copy(
+            update={"now_utc": roll, "quote": roll_quote, "enforce_rollover": False}
+        ),
+    ).rejection_codes

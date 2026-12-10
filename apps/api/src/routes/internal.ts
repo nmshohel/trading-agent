@@ -66,7 +66,7 @@ export type SystemEventPayload = z.infer<typeof SystemEventPayloadSchema>;
 
 export const MarketSnapshotPayloadSchema = z.object({
   symbol: z.string().min(1),
-  timeframe: z.enum(["M5", "M15", "H1"]),
+  timeframe: z.enum(["M1", "M3", "M5", "M15", "H1"]),
   candleTime: z.string().datetime({ offset: true }),
   open: z.string().min(1),
   high: z.string().min(1),
@@ -104,7 +104,7 @@ export const CreateInternalProposalSchema = z.object({
   brokerAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   symbol: z.string().min(1),
-  timeframe: z.enum(["M5", "M15", "H1"]),
+  timeframe: z.enum(["M1", "M3", "M5", "M15", "H1"]),
   direction: z.enum(["BUY", "SELL"]),
   entry: z.string().min(1),
   stopLoss: z.string().min(1),

@@ -51,6 +51,12 @@ class PreTradeRiskContext(BaseModel):
     # Exposure & time filters
     open_positions_count: int = 0
     max_open_positions: int = 1
+    symbol_open_positions_count: int = 0
+    max_positions_per_symbol: int = 1
+    symbol_daily_trades_count: int = 0
+    max_trades_per_symbol: int | None = None
+    weekend_closed: bool = True
+    enforce_rollover: bool = True
     daily_trades_count: int = 0
     max_daily_trades: int = 5
     pending_proposals_count: int = 0
@@ -117,17 +123,17 @@ def validate_pre_trade(
             f"Spread ({ctx.quote.spread}) exceeds max_spread ({ctx.max_spread})"
         )
 
-    if is_weekend_market_closed(ctx.now_utc):
+    if ctx.weekend_closed and is_weekend_market_closed(ctx.now_utc):
         codes.append("MARKET_CLOSED")
         reasons.append("Market is closed for the weekend")
 
-    if is_in_rollover_break(
+    if ctx.enforce_rollover and is_in_rollover_break(
         ctx.now_utc,
         rollover_start_utc=ctx.rollover_start_utc,
         rollover_end_utc=ctx.rollover_end_utc,
     ):
         codes.append("ROLLOVER_BLACKOUT")
-        reasons.append("Daily XAUUSD rollover break active")
+        reasons.append("Daily rollover break active")
 
     blackout = active_blackout_at(ctx.now_utc, ctx.blackouts)
     if blackout is not None:
@@ -138,6 +144,23 @@ def validate_pre_trade(
         codes.append("MAX_POSITIONS_REACHED")
         reasons.append(
             f"Open positions ({ctx.open_positions_count}) reached max ({ctx.max_open_positions})"
+        )
+
+    if ctx.symbol_open_positions_count >= ctx.max_positions_per_symbol:
+        codes.append("SYMBOL_POSITION_OPEN")
+        reasons.append(
+            f"{ctx.symbol_specs.symbol} already has {ctx.symbol_open_positions_count} open "
+            f"position(s) (max {ctx.max_positions_per_symbol} per symbol)"
+        )
+
+    if (
+        ctx.max_trades_per_symbol is not None
+        and ctx.symbol_daily_trades_count >= ctx.max_trades_per_symbol
+    ):
+        codes.append("SYMBOL_DAILY_TRADE_LIMIT")
+        reasons.append(
+            f"{ctx.symbol_specs.symbol} daily trade cap reached "
+            f"({ctx.symbol_daily_trades_count}/{ctx.max_trades_per_symbol})"
         )
 
     if ctx.daily_trades_count >= ctx.max_daily_trades:

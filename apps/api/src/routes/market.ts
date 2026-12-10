@@ -2,7 +2,7 @@ import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 
 export const CandlesQuerySchema = z.object({
-  timeframe: z.enum(["M5", "M15", "H1"]).default("M15"),
+  timeframe: z.enum(["M1", "M3", "M5", "M15", "H1"]).default("M15"),
   limit: z.coerce.number().int().min(1).max(500).default(200),
   symbol: z.string().min(1).optional(),
 });
@@ -35,7 +35,7 @@ export interface MarketQueryRepository {
   getLatestQuote(symbol?: string): Promise<LatestQuoteRecord | null>;
   getCandles(input: {
     symbol?: string;
-    timeframe: "M5" | "M15" | "H1";
+    timeframe: "M1" | "M3" | "M5" | "M15" | "H1";
     limit: number;
   }): Promise<CandleRecord[]>;
 }

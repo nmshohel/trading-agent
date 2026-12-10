@@ -9,7 +9,15 @@ import {
   type ChartCandle,
 } from "@/components/CandlestickChart";
 
-type Timeframe = "M5" | "M15" | "H1";
+type Timeframe = "M1" | "M3" | "M5" | "M15" | "H1";
+
+const INSTRUMENTS = [
+  { base: "XAUUSD", label: "Gold" },
+  { base: "XAGUSD", label: "Silver" },
+  { base: "BTCUSD", label: "Bitcoin" },
+] as const;
+
+type InstrumentBase = (typeof INSTRUMENTS)[number]["base"];
 
 interface MarketSummaryResponse {
   quote: {
@@ -31,14 +39,30 @@ interface CandlesResponse {
 }
 
 export default function MarketOverviewPage() {
-  const [timeframe, setTimeframe] = useState<Timeframe>("M15");
+  const [timeframe, setTimeframe] = useState<Timeframe>("M3");
+  const [base, setBase] = useState<InstrumentBase>("XAUUSD");
+
+  // Broker symbols share a suffix per account type (e.g. XAUUSDc / XAGUSDc / BTCUSDc)
+  const defaultQuery = useQuery<MarketSummaryResponse>({
+    queryKey: ["market-default"],
+    queryFn: async () => {
+      const res = await fetch("/api/v1/market/xauusd", { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load market summary");
+      return res.json() as Promise<MarketSummaryResponse>;
+    },
+    retry: false,
+    staleTime: 60_000,
+  });
+  const suffix = defaultQuery.data?.quote?.symbol?.slice(6) ?? "c";
+  const symbol = `${base}${suffix}`;
 
   const marketQuery = useQuery<MarketSummaryResponse>({
-    queryKey: ["market-xauusd"],
+    queryKey: ["market-quote", symbol],
     queryFn: async () => {
-      const res = await fetch("/api/v1/market/xauusd", {
-        credentials: "include",
-      });
+      const res = await fetch(
+        `/api/v1/market/xauusd?symbol=${encodeURIComponent(symbol)}`,
+        { credentials: "include" },
+      );
       if (!res.ok) throw new Error("Failed to load market summary");
       return res.json() as Promise<MarketSummaryResponse>;
     },
@@ -47,10 +71,10 @@ export default function MarketOverviewPage() {
   });
 
   const candlesQuery = useQuery<CandlesResponse>({
-    queryKey: ["market-candles", timeframe],
+    queryKey: ["market-candles", symbol, timeframe],
     queryFn: async () => {
       const res = await fetch(
-        `/api/v1/market/xauusd/candles?timeframe=${timeframe}&limit=200`,
+        `/api/v1/market/xauusd/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=200`,
         { credentials: "include" },
       );
       if (!res.ok) throw new Error("Failed to load candles");
@@ -63,23 +87,43 @@ export default function MarketOverviewPage() {
   return (
     <AppShell>
       {({ latestQuote }) => {
-        const activeQuote = latestQuote ?? marketQuery.data?.quote ?? null;
-        const isStale = latestQuote ? false : (marketQuery.data?.isStale ?? true);
+        // The SSE stream interleaves all symbols: only use it for the selected one
+        const liveQuote =
+          latestQuote && latestQuote.symbol === symbol ? latestQuote : null;
+        const activeQuote = liveQuote ?? marketQuery.data?.quote ?? null;
+        const isStale = liveQuote ? false : (marketQuery.data?.isStale ?? true);
 
         return (
           <div className="mx-auto max-w-6xl px-6 py-8 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h1 className="text-2xl font-bold">
-                  Market Overview — {activeQuote?.symbol ?? "XAUUSDc"}
+                  Market Overview — {symbol}
                 </h1>
                 <p className="text-xs text-slate-400">
-                  Live quotes via SSE · Historical UTC closed candles
+                  Live quotes via SSE · M15/M5 analysis · M3 entries
                 </p>
               </div>
 
               <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1">
-                {(["M5", "M15", "H1"] as const).map((tf) => (
+                {INSTRUMENTS.map((inst) => (
+                  <button
+                    key={inst.base}
+                    type="button"
+                    onClick={() => setBase(inst.base)}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                      base === inst.base
+                        ? "bg-sky-500 text-slate-950"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {inst.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1">
+                {(["M3", "M5", "M15", "H1"] as const).map((tf) => (
                   <button
                     key={tf}
                     type="button"

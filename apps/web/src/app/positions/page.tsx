@@ -103,7 +103,7 @@ export default function OpenPositionsPage() {
 
           {query.data && query.data.positions.length === 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
-              No open XAUUSD positions right now.
+              No open positions right now.
             </div>
           )}
 

@@ -74,7 +74,7 @@ export function CandlestickChart({ candles }: { candles: ChartCandle[] }) {
   if (candles.length === 0) {
     return (
       <div className="h-[420px] rounded-xl border border-slate-800 bg-slate-900/60 flex items-center justify-center text-sm text-slate-400">
-        No closed candle snapshots yet. Start the MT5 worker to stream XAUUSD
+        No closed candle snapshots yet. Start the MT5 worker to stream
         candles.
       </div>
     );

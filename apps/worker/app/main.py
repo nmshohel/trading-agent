@@ -1,4 +1,4 @@
-"""Trading worker entrypoint — Full live loop (MT5 sync, SSE, M15 scanner, Streams execution)."""
+"""Trading worker entrypoint — multi-symbol live loop (MT5 sync, SSE, M3 SMC scanner, execution)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import signal
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -21,6 +21,11 @@ from app.jobs.position_sync import run_position_sync
 from app.jobs.proposal_expiry import run_proposal_expiry
 from app.market.candles import CandleSyncTracker, QuoteThrottler
 from app.market.features import parse_blackouts
+from app.market.instruments import (
+    effective_deviation_points,
+    effective_max_spread,
+    resolve_instrument_profile,
+)
 from app.monitoring.health import build_heartbeat_payload, sync_and_heartbeat
 from app.monitoring.logging import get_logger
 from app.mt5.account import AccountVerificationError, verify_account
@@ -36,12 +41,16 @@ from app.mt5.symbols import SymbolVerificationError, verify_symbol
 from app.queue.locks import ExecutionLockManager
 from app.queue.pubsub import SseEventPublisher
 from app.queue.streams import TradingCommandStream
+from app.risk.exposure import OpenExposure, bot_exposures, correlated_blocked_directions
 from app.strategy.base import BaseStrategy
+from app.strategy.smc_scalper_v1 import STRATEGY_NAME as SCALPER_NAME
+from app.strategy.smc_scalper_v1 import SmcScalperV1Strategy
 from app.strategy.xauusd_ew_v1 import XauusdElliottWaveV1Strategy
 from app.strategy.xauusd_v1 import XauusdV1Strategy
 
 logger = get_logger("trading_worker.main")
-SYNC_TIMEFRAMES: tuple[SupportedTimeframe, ...] = ("M5", "M15", "H1")
+SYNC_TIMEFRAMES: tuple[SupportedTimeframe, ...] = ("M3", "M5", "M15", "H1")
+LEGACY_GOLD_STRATEGIES = ("xauusd_ew_v1", "xauusd_v1")
 
 
 def _sanitized_openai_key(raw_key: str) -> str:
@@ -68,7 +77,7 @@ def sync_market_data(
     tracker: CandleSyncTracker,
     initial_candle_count: int = 10,
 ) -> datetime | None:
-    """Sync live quote & newly closed candles; returns newest closed M15 candle_time."""
+    """Sync live quote & newly closed candles; returns newest closed M3 (entry TF) candle_time."""
     quote = fetch_live_tick(client, symbol, offset_seconds)
     if quote is None:
         return None
@@ -88,16 +97,13 @@ def sync_market_data(
                 extra={"extra_data": {"error": str(exc)}},
             )
 
-    latest_m5_time: datetime | None = None
-    latest_m15_time: datetime | None = None
+    latest: dict[str, datetime] = {}
     for tf in SYNC_TIMEFRAMES:
         bars = fetch_closed_candles(
             client, symbol, tf, initial_candle_count, offset_seconds
         )
-        if tf == "M5" and bars:
-            latest_m5_time = bars[-1].candle_time
-        if tf == "M15" and bars:
-            latest_m15_time = bars[-1].candle_time
+        if bars:
+            latest[tf] = bars[-1].candle_time
         for bar in tracker.filter_unsynced(bars):
             api.push_market_snapshot(
                 bar.to_snapshot_payload(
@@ -106,7 +112,7 @@ def sync_market_data(
             )
             tracker.mark_synced(bar)
 
-    return latest_m5_time or latest_m15_time
+    return latest.get("M3") or latest.get("M5") or latest.get("M15")
 
 
 def _build_strategy_from_row(
@@ -114,6 +120,24 @@ def _build_strategy_from_row(
 ) -> BaseStrategy | None:
     name = str(row.get("name", ""))
     params = row.get("parameters") or {}
+    if name == SCALPER_NAME:
+        return SmcScalperV1Strategy(
+            strategy_id=str(row["id"]),
+            version=str(row.get("version", "1.0.0")),
+            ema_fast=int(params.get("emaFast", 21)),
+            ema_mid=int(params.get("emaMid", 50)),
+            ema_slow=int(params.get("emaSlow", 200)),
+            m5_pullback_bars=int(params.get("m5PullbackBars", 6)),
+            poi_lookback=int(params.get("poiLookback", 48)),
+            m3_trigger_lookback=int(params.get("m3TriggerLookback", 12)),
+            sl_buffer_atr=float(params.get("slBufferAtr", 0.30)),
+            min_sl_atr_m3=float(params.get("minSlAtrM3", 0.80)),
+            max_sl_atr_m5=float(params.get("maxSlAtrM5", 2.00)),
+            max_spread_to_risk=float(params.get("maxSpreadToRisk", 0.25)),
+            target_reward_risk=float(params.get("targetRewardRisk", 2.0)),
+            min_score=int(params.get("minScore", 4)),
+            price_digits=price_digits,
+        )
     if name == "xauusd_ew_v1":
         return XauusdElliottWaveV1Strategy(
             strategy_id=str(row["id"]),
@@ -148,140 +172,266 @@ def _build_strategy_from_row(
     return None
 
 
-def run_m15_strategy_scan(
+def _select_strategy_rows(strategies: list[dict[str, Any]], symbol: str) -> list[dict[str, Any]]:
+    """SMC scalper runs on every symbol; legacy XAUUSD strategies only when it is inactive."""
+    active = [s for s in strategies if s.get("isActive")]
+    scalper = [s for s in active if s.get("name") == SCALPER_NAME]
+    if scalper:
+        return scalper
+    if resolve_instrument_profile(symbol).asset_class != "GOLD":
+        return []
+    legacy = [s for s in active if s.get("name") in LEGACY_GOLD_STRATEGIES]
+    legacy.sort(key=lambda s: 0 if s.get("name") == "xauusd_ew_v1" else 1)
+    return legacy
+
+
+def run_multi_symbol_scan(
     *,
     client: MT5Client,
     api: WorkerApiClient,
     config: WorkerConfig,
     offset_seconds: int,
+    symbols: list[str],
     scanned_dedup_keys: set[str],
-) -> bool:
-    """Evaluate active M15 strategies (xauusd_ew_v1, xauusd_v1) on closed candles."""
+    symbol_last_trade_at: dict[str, datetime],
+    now_utc: datetime | None = None,
+) -> int:
+    """Scan `symbols` on their newest closed M3 candle (M15 bias, M5 setup, M3 entry).
+
+    Returns the number of proposals created in this cycle.
+    """
+    if not symbols:
+        return 0
     runtime = api.get_runtime_state()
     if runtime.get("killSwitchActive") or runtime.get("isPaused"):
-        return False
-
-    strategies = runtime.get("strategies") or []
-    active_rows = [
-        s
-        for s in strategies
-        if s.get("isActive") and s.get("name") in ("xauusd_ew_v1", "xauusd_v1")
-    ]
-    if not active_rows:
-        return False
-
-    # Prefer Elliott Wave first when multiple strategies are active
-    active_rows.sort(key=lambda s: 0 if s.get("name") == "xauusd_ew_v1" else 1)
+        return 0
 
     account_row = runtime.get("account") or {}
     broker_account_id = account_row.get("id")
     if not broker_account_id:
-        return False
+        return 0
+
+    strategies = runtime.get("strategies") or []
+    settings = runtime.get("settings") or {}
+    session_cfg = settings.get("sessionWindows") or {}
+    rollover_start = str(session_cfg.get("rolloverStartUtc", "21:00"))
+    rollover_end = str(session_cfg.get("rolloverEndUtc", "22:00"))
 
     account = verify_account(client, config, require_trade_allowed=False)
-    symbol_specs = verify_symbol(client, config.mt5_symbol)
-    quote = fetch_live_tick(client, symbol_specs.symbol, offset_seconds)
-    if quote is None:
-        return False
-
-    h1_bars = fetch_closed_candles(client, symbol_specs.symbol, "H1", 220, offset_seconds)
-    m15_bars = fetch_closed_candles(
-        client, symbol_specs.symbol, "M15", 140, offset_seconds
-    )
-    m5_bars = fetch_closed_candles(
-        client, symbol_specs.symbol, "M5", 180, offset_seconds
-    )
-    if not h1_bars or not m15_bars:
-        return False
-
-    settings = runtime.get("settings") or {}
     ai_fallback = str(settings.get("aiFallbackMode", config.ai_fallback_mode))
     analyzer = AiAnalyzer(
         api_key=_sanitized_openai_key(config.openai_api_key),
         model=config.openai_model,
         timeout_seconds=config.ai_timeout_seconds,
-        fallback_mode=(
-            "SKIP" if ai_fallback == "SKIP" else "DETERMINISTIC_ONLY"
-        ),
+        fallback_mode=("SKIP" if ai_fallback == "SKIP" else "DETERMINISTIC_ONLY"),
     )
 
-    open_positions = client.positions_get(symbol=symbol_specs.symbol) or []
-    for row in active_rows:
-        strategy = _build_strategy_from_row(row, symbol_specs.digits)
-        if strategy is None:
-            continue
-        try:
-            created = run_market_scan(
-                client=client,
-                api=api,
-                strategy=strategy,
-                ai_analyzer=analyzer,
-                account=account,
-                broker_account_id=str(broker_account_id),
-                symbol_specs=symbol_specs,
-                quote=quote,
-                h1_bars=h1_bars,
-                m15_bars=m15_bars,
-                m5_bars=m5_bars,
-                now_utc=datetime.now(UTC),
-                kill_switch_active=bool(runtime.get("killSwitchActive", False)),
-                is_paused=bool(runtime.get("isPaused", False)),
-                risk_percent=Decimal(str(settings.get("riskPercent", "0.25"))),
-                min_reward_risk=Decimal(str(settings.get("minRewardRisk", "2.00"))),
-                max_spread=Decimal(str(settings.get("maxSpread", "0.50"))),
-                commission_per_lot=Decimal(str(settings.get("commissionPerLot", "0.00"))),
-                approval_expiry_seconds=int(settings.get("approvalExpirySeconds", 120)),
-                open_positions_count=len(open_positions),
-                daily_trades_count=int(runtime.get("dailyTradesCount", 0)),
-                max_daily_trades=int(settings.get("maxDailyTrades", 5)),
-                blackouts=parse_blackouts(runtime.get("blackouts") or []),
-                cooldown_until=_parse_optional_iso(settings.get("cooldownUntil")),
-                existing_dedup_keys=scanned_dedup_keys,
-                daily_risk=_build_risk_snapshot(runtime.get("dailySnapshot")),
-                weekly_risk=_build_risk_snapshot(runtime.get("weeklySnapshot")),
-            )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 409:
-                logger.info(
-                    "Proposal skipped by API conflict (duplicate dedupKey or max pending)",
-                    extra={"extra_data": {"detail": exc.response.text}},
-                )
-                continue
-            raise
+    traded = set(config.symbol_list) | set(symbols)
+    all_positions = [
+        p for p in (client.positions_get() or []) if str(getattr(p, "symbol", "")) in traded
+    ]
+    exposures = bot_exposures(all_positions, config.mt5_magic_number)
+    daily_trades = int(runtime.get("dailyTradesCount", 0))
+    by_symbol: dict[str, int] = {
+        str(k): int(v) for k, v in (runtime.get("dailyTradesBySymbol") or {}).items()
+    }
+    open_count = len(all_positions)
+    settings_cooldown = _parse_optional_iso(settings.get("cooldownUntil"))
+    created_count = 0
+    now = now_utc or datetime.now(UTC)
 
-        if created and isinstance(created.get("proposal"), dict):
-            dk = created["proposal"].get("dedupKey")
-            if dk:
-                scanned_dedup_keys.add(str(dk))
-            logger.info(
-                "Auto MTF (H1/M15/M5) scanner created proposal",
-                extra={
-                    "extra_data": {
-                        "strategy": strategy.name,
-                        "proposalId": created["proposal"].get("id"),
-                        "status": created["proposal"].get("status"),
-                        "timeframe": created["proposal"].get("timeframe"),
-                        "m5CandleTime": (
-                            m5_bars[-1].candle_time.isoformat() if m5_bars else None
-                        ),
-                        "m15CandleTime": m15_bars[-1].candle_time.isoformat(),
-                    }
-                },
+    for symbol in symbols:
+        rows = _select_strategy_rows(strategies, symbol)
+        if not rows:
+            continue
+        profile = resolve_instrument_profile(symbol)
+        try:
+            symbol_specs = verify_symbol(client, symbol)
+        except SymbolVerificationError as exc:
+            logger.warning(
+                "Symbol unavailable for scanning — skipped",
+                extra={"extra_data": {"symbol": symbol, "error": str(exc)}},
             )
-            return True
+            continue
+        quote = fetch_live_tick(client, symbol_specs.symbol, offset_seconds)
+        if quote is None:
+            continue
+
+        m15_bars = fetch_closed_candles(client, symbol, "M15", 260, offset_seconds)
+        m5_bars = fetch_closed_candles(client, symbol, "M5", 200, offset_seconds)
+        m3_bars = fetch_closed_candles(client, symbol, "M3", 120, offset_seconds)
+        h1_bars = fetch_closed_candles(client, symbol, "H1", 220, offset_seconds)
+        if not m15_bars:
+            continue
+
+        cooldown_until = settings_cooldown
+        last_trade = symbol_last_trade_at.get(symbol)
+        if last_trade is not None and config.symbol_cooldown_minutes > 0:
+            sym_cd = last_trade + timedelta(minutes=config.symbol_cooldown_minutes)
+            if cooldown_until is None or sym_cd > cooldown_until:
+                cooldown_until = sym_cd
+
+        symbol_open = sum(1 for p in all_positions if str(getattr(p, "symbol", "")) == symbol)
+        blocked = correlated_blocked_directions(symbol, exposures)
+
+        for row in rows:
+            strategy = _build_strategy_from_row(row, symbol_specs.digits)
+            if strategy is None:
+                continue
+            try:
+                created = run_market_scan(
+                    client=client,
+                    api=api,
+                    strategy=strategy,
+                    ai_analyzer=analyzer,
+                    account=account,
+                    broker_account_id=str(broker_account_id),
+                    symbol_specs=symbol_specs,
+                    quote=quote,
+                    h1_bars=h1_bars,
+                    m15_bars=m15_bars,
+                    m5_bars=m5_bars,
+                    m3_bars=m3_bars,
+                    now_utc=now,
+                    kill_switch_active=bool(runtime.get("killSwitchActive", False)),
+                    is_paused=bool(runtime.get("isPaused", False)),
+                    risk_percent=Decimal(str(settings.get("riskPercent", "0.25"))),
+                    min_reward_risk=Decimal(str(settings.get("minRewardRisk", "2.00"))),
+                    max_spread=effective_max_spread(
+                        profile, Decimal(str(settings.get("maxSpread", "0.50")))
+                    ),
+                    max_deviation_points=effective_deviation_points(
+                        profile,
+                        int(settings.get("maxDeviationPoints", 30)),
+                        symbol_specs.point,
+                    ),
+                    commission_per_lot=Decimal(str(settings.get("commissionPerLot", "0.00"))),
+                    approval_expiry_seconds=int(settings.get("approvalExpirySeconds", 120)),
+                    open_positions_count=open_count,
+                    max_open_positions=int(settings.get("maxPositions", 1)),
+                    symbol_open_positions_count=symbol_open,
+                    symbol_daily_trades_count=by_symbol.get(symbol, 0),
+                    max_trades_per_symbol=config.max_trades_per_symbol_per_day,
+                    allowed_sessions=list(profile.allowed_sessions),
+                    enforce_rollover=profile.enforce_rollover,
+                    weekend_closed=profile.weekend_closed,
+                    rollover_start_utc=rollover_start,
+                    rollover_end_utc=rollover_end,
+                    blocked_directions=blocked,
+                    daily_trades_count=daily_trades,
+                    max_daily_trades=int(settings.get("maxDailyTrades", 5)),
+                    blackouts=parse_blackouts(runtime.get("blackouts") or []),
+                    cooldown_until=cooldown_until,
+                    existing_dedup_keys=scanned_dedup_keys,
+                    daily_risk=_build_risk_snapshot(runtime.get("dailySnapshot")),
+                    weekly_risk=_build_risk_snapshot(runtime.get("weeklySnapshot")),
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 409:
+                    logger.info(
+                        "Proposal skipped by API conflict (duplicate dedupKey or max pending)",
+                        extra={"extra_data": {"symbol": symbol, "detail": exc.response.text}},
+                    )
+                    continue
+                raise
+
+            if created and isinstance(created.get("proposal"), dict):
+                proposal = created["proposal"]
+                for key in (proposal.get("dedupKey"), created.get("poiKey")):
+                    if key:
+                        scanned_dedup_keys.add(str(key))
+                symbol_last_trade_at[symbol] = now
+                # Optimistically account for the new trade so later symbols in this
+                # cycle respect the global/symbol limits and correlation guard.
+                daily_trades += 1
+                by_symbol[symbol] = by_symbol.get(symbol, 0) + 1
+                open_count += 1
+                exposures.append(
+                    OpenExposure(symbol=symbol, direction=str(proposal.get("direction")))
+                )
+                created_count += 1
+                logger.info(
+                    "SMC scanner created proposal",
+                    extra={
+                        "extra_data": {
+                            "symbol": symbol,
+                            "strategy": strategy.name,
+                            "proposalId": proposal.get("id"),
+                            "status": proposal.get("status"),
+                            "direction": proposal.get("direction"),
+                            "m3CandleTime": (
+                                m3_bars[-1].candle_time.isoformat() if m3_bars else None
+                            ),
+                        }
+                    },
+                )
+                break  # one proposal per symbol per cycle
 
     logger.info(
-        "MTF (H1/M15/M5) closed-candle scan completed (no actionable setup)",
+        "Multi-symbol M3 scan completed",
         extra={
             "extra_data": {
-                "symbol": symbol_specs.symbol,
-                "strategies": [r.get("name") for r in active_rows],
-                "m5CandleTime": m5_bars[-1].candle_time.isoformat() if m5_bars else None,
-                "m15CandleTime": m15_bars[-1].candle_time.isoformat(),
+                "symbols": symbols,
+                "created": created_count,
+                "dailyTrades": daily_trades,
             }
         },
     )
-    return False
+    return created_count
+
+
+def sync_all_symbols(
+    *,
+    client: MT5Client,
+    api: WorkerApiClient,
+    pubsub: SseEventPublisher | None,
+    symbols: list[str],
+    offset_seconds: int,
+    throttlers: dict[str, QuoteThrottler],
+    tracker: CandleSyncTracker,
+    initial_candle_count: int = 10,
+) -> dict[str, datetime]:
+    """Sync quotes & closed candles for every traded symbol; newest M3 time per symbol."""
+    latest: dict[str, datetime] = {}
+    for symbol in symbols:
+        throttler = throttlers.setdefault(symbol, QuoteThrottler(min_interval_seconds=1.0))
+        try:
+            newest = sync_market_data(
+                client=client,
+                api=api,
+                pubsub=pubsub,
+                symbol=symbol,
+                offset_seconds=offset_seconds,
+                throttler=throttler,
+                tracker=tracker,
+                initial_candle_count=initial_candle_count,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Market data sync failed for symbol",
+                extra={"extra_data": {"symbol": symbol, "error": str(exc)}},
+            )
+            continue
+        if newest is not None:
+            latest[symbol] = newest
+    return latest
+
+
+def verify_tradable_symbols(client: MT5Client, config: WorkerConfig) -> list[str]:
+    """Select & verify every configured symbol; unavailable extras are skipped (warned)."""
+    ok: list[str] = []
+    for symbol in config.symbol_list:
+        try:
+            verify_symbol(client, symbol)
+            ok.append(symbol)
+        except SymbolVerificationError as exc:
+            if symbol == config.mt5_symbol:
+                raise
+            logger.warning(
+                "Configured symbol unavailable on this MT5 account — skipped",
+                extra={"extra_data": {"symbol": symbol, "error": str(exc)}},
+            )
+    return ok
 
 
 def run_once(
@@ -289,13 +439,14 @@ def run_once(
     client: MT5Client,
     api: WorkerApiClient,
     pubsub: SseEventPublisher | None = None,
-    throttler: QuoteThrottler | None = None,
+    throttlers: dict[str, QuoteThrottler] | None = None,
     tracker: CandleSyncTracker | None = None,
-) -> tuple[str | None, int, datetime | None]:
-    """Connect to MT5, verify account & symbol, sync market data, and send heartbeat."""
+) -> tuple[str | None, int, dict[str, datetime], list[str]]:
+    """Connect to MT5, verify account & symbols, sync market data, and send heartbeat."""
     client.ensure_connected()
     account = verify_account(client, config, require_trade_allowed=False)
     symbol_specs = verify_symbol(client, config.mt5_symbol)
+    symbols = verify_tradable_symbols(client, config)
     offset_seconds = detect_live_server_offset(client, symbol_specs.symbol)
 
     sync_and_heartbeat(
@@ -317,13 +468,13 @@ def run_once(
         },
     )
 
-    latest_m15 = sync_market_data(
+    latest_by_symbol = sync_all_symbols(
         client=client,
         api=api,
         pubsub=pubsub,
-        symbol=symbol_specs.symbol,
+        symbols=symbols,
         offset_seconds=offset_seconds,
-        throttler=throttler or QuoteThrottler(),
+        throttlers=throttlers if throttlers is not None else {},
         tracker=tracker or CandleSyncTracker(),
     )
 
@@ -357,6 +508,7 @@ def run_once(
                 "mode": account.mode,
                 "accountType": account.account_type,
                 "symbol": symbol_specs.symbol,
+                "symbols": symbols,
                 "fillingMode": symbol_specs.filling_mode,
                 "serverTimeOffsetSeconds": offset_seconds,
             }
@@ -365,7 +517,8 @@ def run_once(
     return (
         str(broker_account_id) if broker_account_id else None,
         offset_seconds,
-        latest_m15,
+        latest_by_symbol,
+        symbols,
     )
 
 
@@ -399,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         redis_url=config.redis_url,
         stream_name=config.redis_stream_commands,
     )
-    throttler = QuoteThrottler(min_interval_seconds=1.0)
+    throttlers: dict[str, QuoteThrottler] = {}
     tracker = CandleSyncTracker()
 
     stopping = False
@@ -418,12 +571,13 @@ def main(argv: list[str] | None = None) -> int:
                 "extra_data": {
                     "apiBaseUrl": config.worker_api_base_url,
                     "symbol": config.mt5_symbol,
+                    "symbols": config.symbol_list,
                     "mode": config.mt5_account_mode,
                 }
             },
         )
         if args.once:
-            run_once(config, client, api, pubsub, throttler, tracker)
+            run_once(config, client, api, pubsub, throttlers, tracker)
             return 0
 
         try:
@@ -445,30 +599,32 @@ def main(argv: list[str] | None = None) -> int:
         last_full_sync = 0.0
         last_pos_sync = 0.0
         last_reconcile = time.monotonic()
-        last_scanned_m15: datetime | None = None
+        last_scanned: dict[str, datetime] = {}
+        symbol_last_trade_at: dict[str, datetime] = {}
         scanned_dedup_keys: set[str] = set()
         broker_account_id: str | None = None
         offset_seconds = 0
+        symbols: list[str] = [config.mt5_symbol]
 
         while not stopping:
             now = time.monotonic()
             try:
-                latest_m15: datetime | None = None
+                latest_by_symbol: dict[str, datetime] = {}
                 if now - last_full_sync >= 10.0:
-                    broker_account_id, offset_seconds, latest_m15 = run_once(
-                        config, client, api, pubsub, throttler, tracker
+                    broker_account_id, offset_seconds, latest_by_symbol, symbols = run_once(
+                        config, client, api, pubsub, throttlers, tracker
                     )
                     run_proposal_expiry(api)
                     last_full_sync = time.monotonic()
                     last_pos_sync = last_full_sync
                 else:
-                    latest_m15 = sync_market_data(
+                    latest_by_symbol = sync_all_symbols(
                         client=client,
                         api=api,
                         pubsub=pubsub,
-                        symbol=config.mt5_symbol,
+                        symbols=symbols,
                         offset_seconds=offset_seconds,
-                        throttler=throttler,
+                        throttlers=throttlers,
                         tracker=tracker,
                         initial_candle_count=5,
                     )
@@ -482,20 +638,24 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         last_pos_sync = now
 
-                # Run automatic strategy scan once per newly closed M15 candle
-                if (
-                    broker_account_id
-                    and latest_m15 is not None
-                    and (last_scanned_m15 is None or latest_m15 > last_scanned_m15)
-                ):
-                    run_m15_strategy_scan(
+                # Scan each symbol once per newly closed M3 candle
+                due = [
+                    sym
+                    for sym, t in latest_by_symbol.items()
+                    if sym not in last_scanned or t > last_scanned[sym]
+                ]
+                if broker_account_id and due:
+                    run_multi_symbol_scan(
                         client=client,
                         api=api,
                         config=config,
                         offset_seconds=offset_seconds,
+                        symbols=due,
                         scanned_dedup_keys=scanned_dedup_keys,
+                        symbol_last_trade_at=symbol_last_trade_at,
                     )
-                    last_scanned_m15 = latest_m15
+                    for sym in due:
+                        last_scanned[sym] = latest_by_symbol[sym]
 
                 # Process EXECUTE_PROPOSAL & CLOSE_POSITION commands from Redis Streams
                 try:

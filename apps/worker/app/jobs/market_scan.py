@@ -33,6 +33,7 @@ def run_market_scan(
     m15_bars: list[CandleBar],
     now_utc: datetime,
     m5_bars: list[CandleBar] | None = None,
+    m3_bars: list[CandleBar] | None = None,
     kill_switch_active: bool = False,
     is_paused: bool = False,
     risk_percent: Decimal = Decimal("0.25"),
@@ -40,7 +41,18 @@ def run_market_scan(
     max_spread: Decimal = Decimal("0.50"),
     commission_per_lot: Decimal = Decimal("0.00"),
     approval_expiry_seconds: int = 120,
+    max_deviation_points: int = 30,
     open_positions_count: int = 0,
+    max_open_positions: int = 1,
+    symbol_open_positions_count: int = 0,
+    symbol_daily_trades_count: int = 0,
+    max_trades_per_symbol: int | None = None,
+    allowed_sessions: list[str] | None = None,
+    enforce_rollover: bool = True,
+    weekend_closed: bool = True,
+    rollover_start_utc: str = "21:00",
+    rollover_end_utc: str = "22:00",
+    blocked_directions: set[str] | None = None,
     daily_trades_count: int = 0,
     max_daily_trades: int = 5,
     pending_proposals_count: int = 0,
@@ -59,16 +71,34 @@ def run_market_scan(
         h1_bars=h1_bars,
         m15_bars=m15_bars,
         m5_bars=m5_bars or [],
+        m3_bars=m3_bars or [],
         current_bid=quote.bid,
         current_ask=quote.ask,
         max_spread=max_spread,
         now_utc=now_utc,
         blackouts=blackouts or [],
+        rollover_start_utc=rollover_start_utc,
+        rollover_end_utc=rollover_end_utc,
+        enforce_rollover=enforce_rollover,
+        weekend_closed=weekend_closed,
         cooldown_until=cooldown_until,
         existing_dedup_keys=existing_dedup_keys or set(),
     )
+    if allowed_sessions is not None:
+        strat_ctx.allowed_sessions = list(allowed_sessions)
     candidate = strategy.evaluate(strat_ctx)
     if candidate is None:
+        return None
+
+    if blocked_directions and candidate.direction in blocked_directions:
+        api.send_event(
+            severity="INFO",
+            message=(
+                f"{candidate.symbol} {candidate.direction} skipped: correlated instrument "
+                "already holds the same direction"
+            ),
+            metadata={"dedupKey": candidate.dedup_key, "symbol": candidate.symbol},
+        )
         return None
 
     risk_ctx = PreTradeRiskContext(
@@ -85,8 +115,17 @@ def run_market_scan(
         risk_percent=risk_percent,
         min_reward_risk=min_reward_risk,
         max_spread=max_spread,
+        max_deviation_points=max_deviation_points,
         commission_per_lot=commission_per_lot,
+        rollover_start_utc=rollover_start_utc,
+        rollover_end_utc=rollover_end_utc,
         open_positions_count=open_positions_count,
+        max_open_positions=max_open_positions,
+        symbol_open_positions_count=symbol_open_positions_count,
+        symbol_daily_trades_count=symbol_daily_trades_count,
+        max_trades_per_symbol=max_trades_per_symbol,
+        weekend_closed=weekend_closed,
+        enforce_rollover=enforce_rollover,
         daily_trades_count=daily_trades_count,
         max_daily_trades=max_daily_trades,
         pending_proposals_count=pending_proposals_count,
@@ -98,9 +137,13 @@ def run_market_scan(
     if not risk_result.approved:
         api.send_event(
             severity="INFO",
-            message=f"Candidate rejected by risk engine: {', '.join(risk_result.rejection_codes)}",
+            message=(
+                f"{candidate.symbol} {candidate.direction} candidate rejected by risk engine: "
+                f"{', '.join(risk_result.rejection_codes)}"
+            ),
             metadata={
                 "dedupKey": candidate.dedup_key,
+                "symbol": candidate.symbol,
                 "reasons": risk_result.rejection_reasons,
             },
         )
@@ -150,4 +193,8 @@ def run_market_scan(
         "status": ai_outcome.target_proposal_status,
         "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
     }
-    return api.create_proposal(payload)
+    result = api.create_proposal(payload)
+    poi_key = candidate.indicators.get("poiKey")
+    if isinstance(result, dict) and poi_key:
+        result["poiKey"] = str(poi_key)
+    return result
