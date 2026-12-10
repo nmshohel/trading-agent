@@ -194,7 +194,7 @@ def run_market_scan(
         "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
     }
     result = api.create_proposal(payload)
-    poi_key = candidate.indicators.get("poiKey")
+    poi_key = candidate.indicators.get("setupKey") or candidate.indicators.get("poiKey")
     if isinstance(result, dict) and poi_key:
         result["poiKey"] = str(poi_key)
     return result

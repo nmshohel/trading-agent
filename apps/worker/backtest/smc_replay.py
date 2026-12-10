@@ -1,4 +1,4 @@
-"""Multi-symbol replay backtest for the SMC scalper (M15 bias / M5 setup / M3 entry).
+"""Multi-symbol replay backtest: SMC, CISD, Turtle Soup and CRT (M15/M5 analysis, M3 entry).
 
 Builds M3/M5/M15 candles from M1 history, replays the live strategy on every closed
 M3 candle with the same per-instrument rules the worker uses (sessions, weekend,
@@ -9,7 +9,7 @@ Results are reported in R multiples (1R = the risk of one trade), so they are
 independent of account size. Equity compounding uses --risk-percent.
 
 Usage (Windows, MT5 terminal logged in, worker .env configured):
-    python -m backtest.smc_replay --mt5 --symbols XAUUSDc,XAGUSDc,BTCUSDc --days 30
+    python -m backtest.smc_replay --mt5 --symbols XAUUSDc,XAGUSDc,BTCUSDc --days 30 --strategies all
 Offline from an M1 CSV (backtest.data_loader format):
     python -m backtest.smc_replay --csv data/XAUUSDc_M1.csv
 """
@@ -17,17 +17,19 @@ Offline from an M1 CSV (backtest.data_loader format):
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from app.market.instruments import resolve_instrument_profile
 from app.mt5.market_data import CandleBar, SupportedTimeframe
+from app.strategy.mtf_base import MtfStrategyBase
+from app.strategy.registry import STRATEGY_CLASSES
 from app.strategy.signal import StrategyContext
-from app.strategy.smc_scalper_v1 import SmcScalperV1Strategy
 
 # Typical Exness spreads (price units) used when replaying closed candles
 DEFAULT_SPREADS: dict[str, Decimal] = {
@@ -62,6 +64,7 @@ class ReplayTrade:
     r_multiple: Decimal
     exit_reason: Literal["SL", "TP", "END_OF_DATA"]
     grade: str
+    strategy: str = "smc_scalper_v1"
 
 
 @dataclass
@@ -75,6 +78,7 @@ class _Open:
     risk: Decimal
     grade: str
     spread: Decimal = Decimal("0")
+    strategy: str = "smc_scalper_v1"
 
 
 @dataclass
@@ -171,11 +175,23 @@ def _check_exit(pos: _Open, bar: CandleBar) -> tuple[Decimal, Literal["SL", "TP"
     return None
 
 
+def _build(name: str, digits: int, params: dict[str, float] | None) -> Any:
+    """Build a registry strategy; overrides are applied only where the class accepts them."""
+    cls = STRATEGY_CLASSES[name]
+    accepted = set(inspect.signature(cls.__init__).parameters) | set(  # type: ignore[misc]
+        inspect.signature(MtfStrategyBase.__init__).parameters
+    )
+    kwargs = {k: v for k, v in (params or {}).items() if k in accepted}
+    return cls(price_digits=digits, **kwargs)
+
+
 def replay_symbols(
     m1_by_symbol: dict[str, list[CandleBar]],
     cfg: ReplayConfig | None = None,
-    strategy: SmcScalperV1Strategy | None = None,
+    strategy: Any | None = None,
     spreads: dict[str, Decimal] | None = None,
+    strategy_params: dict[str, float] | None = None,
+    strategy_names: list[str] | None = None,
 ) -> ReplayReport:
     cfg = cfg or ReplayConfig()
     report = ReplayReport()
@@ -205,6 +221,8 @@ def replay_symbols(
     daily_symbol: dict[tuple[date, str], int] = defaultdict(int)
     dedup: set[str] = set()
     trading_days: set[date] = set()
+    names = strategy_names or ["smc_scalper_v1"]
+    built: dict[str, list[Any]] = {}
 
     for now, sym, i3 in events:
         f = frames[sym]
@@ -236,6 +254,7 @@ def replay_symbols(
                             r_multiple=(move / pos.risk).quantize(Decimal("0.01")),
                             exit_reason=reason,
                             grade=pos.grade,
+                            strategy=pos.strategy,
                         )
                     )
                     del open_pos[sym]
@@ -262,9 +281,15 @@ def replay_symbols(
         close = m3[-1].close
         max_spread = profile.max_spread if profile.max_spread is not None else cfg.gold_max_spread
 
-        strat = strategy or SmcScalperV1Strategy(
-            price_digits=DEFAULT_DIGITS[profile.asset_class]
-        )
+        if strategy is not None:
+            strategies: list[Any] = [strategy]
+        else:
+            if sym not in built:
+                built[sym] = [
+                    _build(name, DEFAULT_DIGITS[profile.asset_class], strategy_params)
+                    for name in names
+                ]
+            strategies = built[sym]
         ctx = StrategyContext(
             symbol=sym,
             m15_bars=m15,
@@ -279,20 +304,26 @@ def replay_symbols(
             weekend_closed=profile.weekend_closed,
             existing_dedup_keys=dedup,
         )
-        cand = strat.evaluate(ctx)
+        cand = None
+        for strat in strategies:
+            found = strat.evaluate(ctx)
+            if found is None:
+                continue
+            # Correlation guard (same group, same direction)
+            if any(
+                o.direction == found.direction
+                and resolve_instrument_profile(o.symbol).correlation_group
+                == profile.correlation_group
+                for o in open_pos.values()
+            ):
+                continue
+            cand = found
+            break
         if cand is None:
-            continue
-        # Correlation guard (same group, same direction)
-        if any(
-            o.direction == cand.direction
-            and resolve_instrument_profile(o.symbol).correlation_group
-            == profile.correlation_group
-            for o in open_pos.values()
-        ):
             continue
 
         dedup.add(cand.dedup_key)
-        dedup.add(str(cand.indicators.get("poiKey", "")))
+        dedup.add(str(cand.indicators.get("setupKey") or cand.indicators.get("poiKey", "")))
         risk = abs(cand.entry_reference - cand.stop_loss)
         open_pos[sym] = _Open(
             symbol=sym,
@@ -304,6 +335,7 @@ def replay_symbols(
             risk=risk,
             grade=str(cand.indicators.get("grade", "?")),
             spread=spread,
+            strategy=cand.strategy_name,
         )
         last_trade[sym] = now
         daily_total[day] += 1
@@ -327,6 +359,7 @@ def replay_symbols(
                 r_multiple=(move / pos.risk).quantize(Decimal("0.01")),
                 exit_reason="END_OF_DATA",
                 grade=pos.grade,
+                strategy=pos.strategy,
             )
         )
     report.days = len({d for d in trading_days if d.weekday() < 5}) or len(trading_days)
@@ -334,7 +367,7 @@ def replay_symbols(
 
 
 def format_report(report: ReplayReport, cfg: ReplayConfig) -> str:
-    lines = ["", "=== SMC Scalper replay (M15 bias / M5 setup / M3 entry) ==="]
+    lines = ["", "=== Multi-strategy replay (M15/M5 analysis, M3 entry) ==="]
     if report.total == 0:
         lines.append("No trades triggered in this sample.")
         return "\n".join(lines)
@@ -362,6 +395,18 @@ def format_report(report: ReplayReport, cfg: ReplayConfig) -> str:
             f"total={total_r:+.2f}R"
         )
     lines.append("")
+    lines.append("Per strategy:")
+    by_strat: dict[str, list[ReplayTrade]] = defaultdict(list)
+    for t in report.trades:
+        by_strat[t.strategy].append(t)
+    for name, ts in sorted(by_strat.items()):
+        wins = sum(1 for t in ts if t.r_multiple > 0)
+        total_r = sum((t.r_multiple for t in ts), Decimal("0"))
+        lines.append(
+            f"  {name:<15} trades={len(ts):<4} win={wins / len(ts) * 100:5.1f}%  "
+            f"total={total_r:+.2f}R  avg={total_r / len(ts):+.3f}R"
+        )
+    lines.append("")
     lines.append("By grade:")
     by_grade: dict[str, list[ReplayTrade]] = defaultdict(list)
     for t in report.trades:
@@ -373,10 +418,12 @@ def format_report(report: ReplayReport, cfg: ReplayConfig) -> str:
 
 
 def _load_from_mt5(symbols: list[str], days: int) -> dict[str, list[CandleBar]]:
+    """Load `days` of closed M1 bars, paging backwards past the terminal's Max-bars limit."""
     from app.config import WorkerConfig
     from app.mt5.client import MT5Client
-    from app.mt5.market_data import detect_live_server_offset, fetch_closed_candles
+    from app.mt5.market_data import detect_live_server_offset, mt5_epoch_to_utc
 
+    chunk = 40_000
     config = WorkerConfig()
     client = MT5Client(terminal_path=config.mt5_terminal_path)
     client.ensure_connected()
@@ -385,12 +432,47 @@ def _load_from_mt5(symbols: list[str], days: int) -> dict[str, list[CandleBar]]:
         for sym in symbols:
             client.symbol_select(sym, True)
             offset = detect_live_server_offset(client, sym)
-            bars = fetch_closed_candles(client, sym, "M1", days * 1440, offset)
+            tick = client.symbol_info_tick(sym)
+            if tick is None:
+                print(f"WARNING: no tick for {sym} (check symbol name)")
+                continue
+            # copy_rates_from interprets the date in server time: page from the live tick
+            end_epoch = int(tick.time)
+            oldest_wanted = end_epoch - days * 86400
+            rows_by_time: dict[int, Any] = {}
+            while end_epoch > oldest_wanted:
+                rates = client.copy_rates_from(
+                    sym, 1, datetime.fromtimestamp(end_epoch, tz=UTC), chunk
+                )
+                if rates is None or len(rates) == 0:
+                    break
+                for row in rates:
+                    rows_by_time[int(row["time"])] = row
+                first = int(rates[0]["time"])
+                if first >= end_epoch:
+                    break
+                end_epoch = first - 60
+            current_minute = (int(tick.time) // 60) * 60
+            bars = [
+                CandleBar(
+                    symbol=sym,
+                    timeframe="M1",
+                    candle_time=mt5_epoch_to_utc(t, offset),
+                    open=Decimal(str(r["open"])),
+                    high=Decimal(str(r["high"])),
+                    low=Decimal(str(r["low"])),
+                    close=Decimal(str(r["close"])),
+                    volume=Decimal(str(r["tick_volume"])),
+                )
+                for t, r in sorted(rows_by_time.items())
+                if oldest_wanted <= t < current_minute  # closed bars only
+            ]
             if not bars:
-                print(f"WARNING: no M1 history for {sym} (check symbol name / Max bars)")
+                print(f"WARNING: no M1 history for {sym} (check symbol name)")
                 continue
             out[sym] = bars
-            print(f"Loaded {len(bars)} M1 bars for {sym}")
+            span = (bars[-1].candle_time - bars[0].candle_time).days
+            print(f"Loaded {len(bars)} M1 bars for {sym} ({span} days)")
         return out
     finally:
         client.shutdown()
@@ -404,6 +486,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--csv", type=str, action="append", help="M1 CSV file(s)")
     parser.add_argument("--risk-percent", type=str, default="0.50")
     parser.add_argument("--max-daily-trades", type=int, default=7)
+    parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        help="Strategy override, e.g. --param min_score=3 --param m5_pullback_bars=10",
+    )
+    parser.add_argument(
+        "--strategies",
+        type=str,
+        default="smc_scalper_v1",
+        help="Comma list from: " + ",".join(STRATEGY_CLASSES) + " (or 'all')",
+    )
+    parser.add_argument("--save-csv-dir", type=str, default=None, help="Save loaded M1 data")
     args = parser.parse_args(argv)
 
     if args.mt5:
@@ -422,7 +517,26 @@ def main(argv: list[str] | None = None) -> int:
     cfg = ReplayConfig(
         risk_percent=Decimal(args.risk_percent), max_daily_trades=args.max_daily_trades
     )
-    report = replay_symbols(dict(data), cfg)
+    if args.save_csv_dir:
+        from backtest.data_loader import save_candles_csv
+
+        for sym, bars in data.items():
+            save_candles_csv(bars, f"{args.save_csv_dir}/{sym}_M1.csv")
+    params: dict[str, float] = {}
+    for item in args.param:
+        key, _, raw = item.partition("=")
+        params[key.strip()] = int(raw) if raw.strip().lstrip("-").isdigit() else float(raw)
+    names = (
+        list(STRATEGY_CLASSES)
+        if args.strategies.strip() == "all"
+        else [n.strip() for n in args.strategies.split(",") if n.strip()]
+    )
+    unknown = [n for n in names if n not in STRATEGY_CLASSES]
+    if unknown:
+        parser.error(f"unknown strategies: {unknown}")
+    report = replay_symbols(
+        dict(data), cfg, strategy_params=params or None, strategy_names=names
+    )
     print(format_report(report, cfg))
     return 0
 

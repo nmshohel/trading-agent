@@ -39,10 +39,39 @@ Exposure guards: max 1 position per symbol, `maxPositions` total (≤ 3), `maxDa
 total, `MAX_TRADES_PER_SYMBOL_PER_DAY` per symbol, `SYMBOL_COOLDOWN_MINUTES` after a trade,
 and no same-direction Gold + Silver stacking.
 
+## ICT strategies (all M15/M5 analysis, M3 entry, all symbols)
+
+Built on `app/strategy/mtf_base.py` (shared filters, M15 bias, SL/TP, grading) and
+registered in `app/strategy/registry.py`. Scanner priority per symbol & M3 candle:
+`smc_scalper_v1` → `cisd_v1` → `turtle_soup_v1` → `crt_v1` (first proposal wins).
+None of them trades against a clear M15 trend; an aligned trend adds +2 confluence.
+
+| Strategy | Setup | Entry trigger (M3) | Stop / target |
+|----------|-------|--------------------|---------------|
+| `cisd_v1` — Change in State of Delivery | A run of ≥2 same-direction candles (delivery leg) sweeps liquidity (M3 range extreme or M5 sweep) | First close beyond the **open** of the leg's first candle | Beyond leg extreme / 2R |
+| `turtle_soup_v1` — ICT Turtle Soup | Previous-day high/low, Asian-session high/low, or M15 swing level is broken by ≤ 1×ATR(M5) | First close back inside the level (failed breakout) | Beyond sweep extreme / 2R; one trade per level per day |
+| `crt_v1` — Candle Range Theory | Last closed M15 candle = range; next M15 period sweeps one side (≤ 50% of range) without touching the other | First close back inside the range | Beyond sweep extreme / **opposite range extreme**, only if ≥ 2R |
+
+Backtest any combination: `--strategies cisd_v1,crt_v1` or `--strategies all`.
+
+### 90-day replay results (Exness Standard, Gold/Silver 89 days, BTC 69 days)
+
+| Set (2R target) | Trades/day | Win rate | Total | Max losing streak | Max DD |
+|-----------------|-----------:|---------:|------:|------------------:|-------:|
+| `cisd_v1` only (**active by default**) | 1.92 | 36.0% | **+10.0R** | 8 | 13.0R |
+| `smc_scalper_v1` only | 0.68 | 34.1% | +1.0R | 8 | 9.0R |
+| `smc_scalper_v1` + `cisd_v1` | 2.38 | 33.5% | +1.0R | 8 | 20.0R |
+| all four | 6.06 | 31.7% | +17.3R | 12 | 31.7R |
+
+Lower targets raise the win rate but lose money after spread (all four at 1R:
+36.8% / −39.4R; at 0.5R: 43.8% / −39.8R). Turtle Soup and CRT were negative on
+their own in every 90-day run. In the CISD-only run, BTC lost −6R while Silver made
++14R. A small sample: validate on DEMO before trusting any of these numbers.
+
 ### Switching an existing database to the scalper profile
 
 ```powershell
-pnpm db:scalper   # activates smc_scalper_v1, 0.50% risk, 7 trades/day, 3 positions,
+pnpm db:scalper   # seeds all 4 strategies, activates cisd_v1 only (see below), 0.50% risk, 7 trades/day, 3 positions,
                   # 2% daily / 5% weekly loss limits, DEMO auto-execute (never on LIVE)
 ```
 

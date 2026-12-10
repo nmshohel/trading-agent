@@ -112,6 +112,7 @@ class SmcScalperV1Strategy(BaseStrategy):
         max_sl_atr_m5: float = 2.00,
         max_spread_to_risk: float = 0.25,
         min_room_r: float = 1.0,
+        discount_level: float = 0.5,
         target_reward_risk: float = 2.0,
         min_score: int = 4,
         price_digits: int = 2,
@@ -136,6 +137,9 @@ class SmcScalperV1Strategy(BaseStrategy):
         self.max_sl_atr_m5 = Decimal(str(max_sl_atr_m5))
         self.max_spread_to_risk = Decimal(str(max_spread_to_risk))
         self.min_room_r = Decimal(str(min_room_r))
+        # BUY pullback must reach the lower `discount_level` fraction of the M5 range
+        # (0.5 = classic equilibrium; 0.618 allows shallower, OTE-style pullbacks)
+        self.discount_level = Decimal(str(discount_level))
         self.target_reward_risk = Decimal(str(target_reward_risk))
         self.min_score = min_score
         self.price_digits = price_digits
@@ -336,9 +340,10 @@ class SmcScalperV1Strategy(BaseStrategy):
         range_high = max(b.high for b in rng)
         range_low = min(b.low for b in rng)
         equilibrium = (range_high + range_low) / 2
-        if direction == "BUY" and pb_extreme > equilibrium:
+        span = range_high - range_low
+        if direction == "BUY" and pb_extreme > range_low + span * self.discount_level:
             return None
-        if direction == "SELL" and pb_extreme < equilibrium:
+        if direction == "SELL" and pb_extreme < range_high - span * self.discount_level:
             return None
 
         zone_time = m5[zone.bar_index].candle_time

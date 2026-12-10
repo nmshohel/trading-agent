@@ -3,28 +3,38 @@
  *
  *   pnpm db:scalper
  *
- * - Activates smc_scalper_v1 (the worker then ignores the legacy XAUUSD strategies)
+ * - Upserts smc_scalper_v1, cisd_v1, turtle_soup_v1 and crt_v1; only those marked
+ *   isActive in scalper-profile.ts (currently cisd_v1) are switched on. The worker then
+ *   ignores the legacy XAUUSD strategies. Toggle any of them from the Settings page.
  * - Applies 0.50% risk, 7 trades/day, 3 positions (1 per symbol), 2% daily / 5% weekly limits
  * - Enables DEMO auto-execute ONLY when no account is LIVE or LIVE-unlocked
  */
 import "dotenv/config";
-import { PrismaClient } from "@prisma/client";
-import { SCALPER_RISK_PROFILE, SMC_SCALPER_PARAMETERS } from "./scalper-profile";
+import { Prisma, PrismaClient } from "@prisma/client";
+import { MULTI_SYMBOL_STRATEGIES, SCALPER_RISK_PROFILE } from "./scalper-profile";
 
 const prisma = new PrismaClient();
 
 async function main() {
-  const strategy = await prisma.strategy.upsert({
-    where: { name_version: { name: "smc_scalper_v1", version: "1.0.0" } },
-    update: { isActive: true, timeframe: "M3", parameters: SMC_SCALPER_PARAMETERS },
-    create: {
-      name: "smc_scalper_v1",
-      version: "1.0.0",
-      timeframe: "M3",
-      isActive: true,
-      parameters: SMC_SCALPER_PARAMETERS,
-    },
-  });
+  const strategyIds: string[] = [];
+  for (const def of MULTI_SYMBOL_STRATEGIES) {
+    const row = await prisma.strategy.upsert({
+      where: { name_version: { name: def.name, version: "1.0.0" } },
+      update: {
+        isActive: def.isActive,
+        timeframe: "M3",
+        parameters: def.parameters as Prisma.InputJsonValue,
+      },
+      create: {
+        name: def.name,
+        version: "1.0.0",
+        timeframe: "M3",
+        isActive: def.isActive,
+        parameters: def.parameters as Prisma.InputJsonValue,
+      },
+    });
+    strategyIds.push(row.id);
+  }
 
   const liveAccount = await prisma.brokerAccount.findFirst({
     where: {
@@ -57,7 +67,7 @@ async function main() {
       entityType: "TradingSettings",
       entityId: settings.id,
       metadata: {
-        strategyId: strategy.id,
+        strategyIds,
         ...SCALPER_RISK_PROFILE,
         demoAutoExecute: allowAuto,
       },
@@ -65,7 +75,9 @@ async function main() {
   });
 
   console.log(
-    `SMC scalper profile applied. demoAutoExecute=${allowAuto}` +
+    `Multi-strategy profile applied (active: ${MULTI_SYMBOL_STRATEGIES.filter((s) => s.isActive)
+      .map((s) => s.name)
+      .join(", ")}). demoAutoExecute=${allowAuto}` +
       (allowAuto ? "" : " (LIVE account detected — auto-execute left OFF)"),
   );
 }

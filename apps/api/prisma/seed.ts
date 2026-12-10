@@ -1,7 +1,7 @@
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-import { PrismaClient, AiFallbackMode, UserRole } from "@prisma/client";
-import { SMC_SCALPER_PARAMETERS } from "./scalper-profile";
+import { Prisma, PrismaClient, AiFallbackMode, UserRole } from "@prisma/client";
+import { MULTI_SYMBOL_STRATEGIES } from "./scalper-profile";
 
 const prisma = new PrismaClient();
 
@@ -117,22 +117,19 @@ async function main() {
     },
   });
 
-  await prisma.strategy.upsert({
-    where: {
-      name_version: {
-        name: "smc_scalper_v1",
+  for (const def of MULTI_SYMBOL_STRATEGIES) {
+    await prisma.strategy.upsert({
+      where: { name_version: { name: def.name, version: "1.0.0" } },
+      update: {},
+      create: {
+        name: def.name,
         version: "1.0.0",
+        timeframe: "M3",
+        isActive: def.isActive,
+        parameters: def.parameters as Prisma.InputJsonValue,
       },
-    },
-    update: {},
-    create: {
-      name: "smc_scalper_v1",
-      version: "1.0.0",
-      timeframe: "M3",
-      isActive: true,
-      parameters: SMC_SCALPER_PARAMETERS,
-    },
-  });
+    });
+  }
 
   await prisma.auditLog.create({
     data: {

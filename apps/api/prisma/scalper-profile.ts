@@ -18,7 +18,52 @@ export const SMC_SCALPER_PARAMETERS = {
   minScore: 4,
 };
 
-/** Risk profile for 5–7 trades/day across Gold, Silver and BTC. */
+const SHARED_MTF = {
+  symbols: ["XAUUSD", "XAGUSD", "BTCUSD"],
+  biasTimeframe: "M15",
+  setupTimeframe: "M5",
+  entryTimeframe: "M3",
+  slBufferAtr: 0.3,
+  minSlAtrM3: 0.8,
+  maxSlAtrM5: 2.0,
+  maxSpreadToRisk: 0.25,
+  targetRewardRisk: 2.0,
+  minScore: 3,
+};
+
+/**
+ * Multi-symbol M3-entry strategies (worker priority order). `isActive` reflects the
+ * 90-day replay backtest (Gold/Silver 89 days, BTC 69 days, 2R targets):
+ *   cisd_v1         +10.0R / 125 trades (36.0% win, max DD 13R)   -> ACTIVE
+ *   smc_scalper_v1   +1.0R /  44 trades (and -8R when run with CISD) -> off
+ *   turtle_soup_v1  negative in every 30- and 90-day run           -> off
+ *   crt_v1          negative in every 90-day run                    -> off
+ * Toggle any of them from the Settings page.
+ */
+export const MULTI_SYMBOL_STRATEGIES: Array<{
+  name: string;
+  isActive: boolean;
+  parameters: Record<string, unknown>;
+}> = [
+  { name: "smc_scalper_v1", isActive: false, parameters: SMC_SCALPER_PARAMETERS },
+  {
+    name: "cisd_v1",
+    isActive: true,
+    parameters: { ...SHARED_MTF, triggerLookback: 12, minRun: 2, sweepLookback: 30 },
+  },
+  {
+    name: "turtle_soup_v1",
+    isActive: false,
+    parameters: { ...SHARED_MTF, sweepWindow: 10, maxSweepAtr: 1.0, swingBars: 20 },
+  },
+  {
+    name: "crt_v1",
+    isActive: false,
+    parameters: { ...SHARED_MTF, minRangeAtr: 1.0, maxRangeAtr: 3.0, maxSweepFrac: 0.5 },
+  },
+];
+
+/** Risk profile for multi-symbol trading across Gold, Silver and BTC. */
 export const SCALPER_RISK_PROFILE = {
   riskPercent: "0.50",
   dailyLossLimit: "2.00",

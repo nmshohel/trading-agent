@@ -1,0 +1,87 @@
+"""Registry of multi-symbol (Gold / Silver / BTC) M15/M5-analysis, M3-entry strategies.
+
+Order = priority when several strategies trigger on the same symbol & candle:
+only the first proposal per symbol per scan cycle is created.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from app.strategy.base import BaseStrategy
+from app.strategy.cisd_v1 import CisdV1Strategy
+from app.strategy.crt_v1 import CrtV1Strategy
+from app.strategy.smc_scalper_v1 import SmcScalperV1Strategy
+from app.strategy.turtle_soup_v1 import TurtleSoupV1Strategy
+
+# DB parameter (camelCase) -> constructor kwarg (snake_case) for shared knobs
+_COMMON_PARAMS: dict[str, str] = {
+    "slBufferAtr": "sl_buffer_atr",
+    "minSlAtrM3": "min_sl_atr_m3",
+    "maxSlAtrM5": "max_sl_atr_m5",
+    "maxSpreadToRisk": "max_spread_to_risk",
+    "targetRewardRisk": "target_reward_risk",
+    "minScore": "min_score",
+}
+
+_SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
+    "smc_scalper_v1": {
+        "emaFast": "ema_fast",
+        "emaMid": "ema_mid",
+        "emaSlow": "ema_slow",
+        "m5PullbackBars": "m5_pullback_bars",
+        "poiLookback": "poi_lookback",
+        "m3TriggerLookback": "m3_trigger_lookback",
+        "discountLevel": "discount_level",
+    },
+    "cisd_v1": {
+        "triggerLookback": "trigger_lookback",
+        "minRun": "min_run",
+        "sweepLookback": "sweep_lookback",
+    },
+    "turtle_soup_v1": {
+        "sweepWindow": "sweep_window",
+        "maxSweepAtr": "max_sweep_atr",
+        "swingBars": "swing_bars",
+    },
+    "crt_v1": {
+        "minRangeAtr": "min_range_atr",
+        "maxRangeAtr": "max_range_atr",
+        "maxSweepFrac": "max_sweep_frac",
+    },
+}
+
+STRATEGY_CLASSES: dict[str, Callable[..., BaseStrategy]] = {
+    "smc_scalper_v1": SmcScalperV1Strategy,
+    "cisd_v1": CisdV1Strategy,
+    "turtle_soup_v1": TurtleSoupV1Strategy,
+    "crt_v1": CrtV1Strategy,
+}
+
+MULTI_SYMBOL_STRATEGIES: tuple[str, ...] = tuple(STRATEGY_CLASSES)
+
+
+def build_multi_symbol_strategy(
+    name: str,
+    *,
+    strategy_id: str | None = None,
+    version: str = "1.0.0",
+    parameters: dict[str, Any] | None = None,
+    price_digits: int = 2,
+) -> BaseStrategy | None:
+    """Build a registered strategy from DB-style camelCase parameters."""
+    cls = STRATEGY_CLASSES.get(name)
+    if cls is None:
+        return None
+    params = parameters or {}
+    mapping = {**_COMMON_PARAMS, **_SPECIFIC_PARAMS.get(name, {})}
+    kwargs: dict[str, Any] = {
+        snake: params[camel] for camel, snake in mapping.items() if camel in params
+    }
+    return cls(
+        strategy_id=strategy_id or name,
+        version=version,
+        price_digits=price_digits,
+        **kwargs,
+    )

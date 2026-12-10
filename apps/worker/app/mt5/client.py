@@ -100,6 +100,13 @@ class MT5Client:
         with self._lock:
             return self._mt5.copy_rates_from_pos(symbol, timeframe, start_pos, count)
 
+    def copy_rates_from(
+        self, symbol: str, timeframe: int, date_from: Any, count: int
+    ) -> Any:
+        """Bars ending at `date_from` (MT5 server-time semantics), oldest first."""
+        with self._lock:
+            return self._mt5.copy_rates_from(symbol, timeframe, date_from, count)
+
     def order_calc_profit(
         self,
         action: int,

@@ -43,8 +43,7 @@ from app.queue.pubsub import SseEventPublisher
 from app.queue.streams import TradingCommandStream
 from app.risk.exposure import OpenExposure, bot_exposures, correlated_blocked_directions
 from app.strategy.base import BaseStrategy
-from app.strategy.smc_scalper_v1 import STRATEGY_NAME as SCALPER_NAME
-from app.strategy.smc_scalper_v1 import SmcScalperV1Strategy
+from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
 from app.strategy.xauusd_ew_v1 import XauusdElliottWaveV1Strategy
 from app.strategy.xauusd_v1 import XauusdV1Strategy
 
@@ -120,22 +119,12 @@ def _build_strategy_from_row(
 ) -> BaseStrategy | None:
     name = str(row.get("name", ""))
     params = row.get("parameters") or {}
-    if name == SCALPER_NAME:
-        return SmcScalperV1Strategy(
+    if name in MULTI_SYMBOL_STRATEGIES:
+        return build_multi_symbol_strategy(
+            name,
             strategy_id=str(row["id"]),
             version=str(row.get("version", "1.0.0")),
-            ema_fast=int(params.get("emaFast", 21)),
-            ema_mid=int(params.get("emaMid", 50)),
-            ema_slow=int(params.get("emaSlow", 200)),
-            m5_pullback_bars=int(params.get("m5PullbackBars", 6)),
-            poi_lookback=int(params.get("poiLookback", 48)),
-            m3_trigger_lookback=int(params.get("m3TriggerLookback", 12)),
-            sl_buffer_atr=float(params.get("slBufferAtr", 0.30)),
-            min_sl_atr_m3=float(params.get("minSlAtrM3", 0.80)),
-            max_sl_atr_m5=float(params.get("maxSlAtrM5", 2.00)),
-            max_spread_to_risk=float(params.get("maxSpreadToRisk", 0.25)),
-            target_reward_risk=float(params.get("targetRewardRisk", 2.0)),
-            min_score=int(params.get("minScore", 4)),
+            parameters=params,
             price_digits=price_digits,
         )
     if name == "xauusd_ew_v1":
@@ -173,11 +162,13 @@ def _build_strategy_from_row(
 
 
 def _select_strategy_rows(strategies: list[dict[str, Any]], symbol: str) -> list[dict[str, Any]]:
-    """SMC scalper runs on every symbol; legacy XAUUSD strategies only when it is inactive."""
+    """Active multi-symbol strategies (registry priority order) run on every symbol;
+    legacy XAUUSD strategies run on Gold only when none of them is active."""
     active = [s for s in strategies if s.get("isActive")]
-    scalper = [s for s in active if s.get("name") == SCALPER_NAME]
-    if scalper:
-        return scalper
+    multi = [s for s in active if s.get("name") in MULTI_SYMBOL_STRATEGIES]
+    if multi:
+        multi.sort(key=lambda s: MULTI_SYMBOL_STRATEGIES.index(str(s.get("name"))))
+        return multi
     if resolve_instrument_profile(symbol).asset_class != "GOLD":
         return []
     legacy = [s for s in active if s.get("name") in LEGACY_GOLD_STRATEGIES]
@@ -351,7 +342,7 @@ def run_multi_symbol_scan(
                 )
                 created_count += 1
                 logger.info(
-                    "SMC scanner created proposal",
+                    "Multi-symbol scanner created proposal",
                     extra={
                         "extra_data": {
                             "symbol": symbol,
