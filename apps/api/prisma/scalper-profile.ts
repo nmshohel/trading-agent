@@ -35,6 +35,8 @@ const SHARED_MTF = {
  * Multi-symbol M3-entry strategies (worker priority order). `isActive` reflects the
  * 90-day replay backtest (Gold/Silver 89 days, BTC 69 days, 2R targets):
  *   cisd_v1         +10.0R / 125 trades (36.0% win, max DD 13R)   -> ACTIVE
+ *     with slBufferAtr 0.45 (2026-12-11 rerun): +17R / 103 trades
+ *     (38.8% win, max DD 7R); 0.45-0.8 all give DD 7R, so 0.45 is used.
  *   cisd_v1 + smc_scalper_v1 together: +1.0R / 155 trades (2.38/day, max DD 20R)
  *   smc_scalper_v1   +1.0R /  44 trades (and -8R when run with CISD) -> ACTIVE (owner choice)
  *   turtle_soup_v1  negative in every 30- and 90-day run           -> off
@@ -50,7 +52,13 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
   {
     name: "cisd_v1",
     isActive: true,
-    parameters: { ...SHARED_MTF, triggerLookback: 12, minRun: 2, sweepLookback: 30 },
+    parameters: {
+      ...SHARED_MTF,
+      slBufferAtr: 0.45, // wider SL beyond the swept extreme (fewer stop hunts)
+      triggerLookback: 12,
+      minRun: 2,
+      sweepLookback: 30,
+    },
   },
   {
     name: "turtle_soup_v1",

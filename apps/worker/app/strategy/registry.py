@@ -39,6 +39,7 @@ _SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
         "triggerLookback": "trigger_lookback",
         "minRun": "min_run",
         "sweepLookback": "sweep_lookback",
+        "requireBias": "require_bias",
     },
     "turtle_soup_v1": {
         "sweepWindow": "sweep_window",

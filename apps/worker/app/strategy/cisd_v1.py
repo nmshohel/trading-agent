@@ -44,9 +44,12 @@ class CisdV1Strategy(MtfStrategyBase):
         trigger_lookback: int = 12,
         min_run: int = 2,
         sweep_lookback: int = 30,
+        require_bias: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(strategy_id=strategy_id, **kwargs)
+        # True: trade only with an aligned M15 trend (neutral bias is skipped too).
+        self.require_bias = bool(require_bias)
         self.trigger_lookback = trigger_lookback
         self.min_run = min_run
         self.sweep_lookback = sweep_lookback
@@ -106,6 +109,8 @@ class CisdV1Strategy(MtfStrategyBase):
 
         bias, bias_info = self.m15_bias(m15)
         if bias is not None and bias != direction:
+            return None
+        if self.require_bias and bias != direction:
             return None
 
         prior = m3[max(0, start - self.sweep_lookback) : start]
