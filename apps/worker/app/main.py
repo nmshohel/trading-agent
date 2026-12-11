@@ -6,6 +6,7 @@ import argparse
 import signal
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -70,6 +71,9 @@ def _parse_optional_iso(raw: Any) -> datetime | None:
     return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
 
 
+HEARTBEAT_KEEPALIVE_SECONDS = 15.0
+
+
 def sync_market_data(
     *,
     client: MT5Client,
@@ -80,6 +84,7 @@ def sync_market_data(
     throttler: QuoteThrottler,
     tracker: CandleSyncTracker,
     initial_candle_count: int = 10,
+    on_progress: Callable[[], None] | None = None,
 ) -> datetime | None:
     """Sync live quote & newly closed candles; returns newest closed M3 (entry TF) candle_time."""
     quote = fetch_live_tick(client, symbol, offset_seconds)
@@ -115,6 +120,8 @@ def sync_market_data(
                 )
             )
             tracker.mark_synced(bar)
+            if on_progress is not None:
+                on_progress()
 
     return latest.get("M3") or latest.get("M5") or latest.get("M15")
 
@@ -406,6 +413,7 @@ def sync_all_symbols(
     throttlers: dict[str, QuoteThrottler],
     tracker: CandleSyncTracker,
     initial_candle_count: int = 10,
+    on_progress: Callable[[], None] | None = None,
 ) -> dict[str, datetime]:
     """Sync quotes & closed candles for every traded symbol; newest M3 time per symbol."""
     latest: dict[str, datetime] = {}
@@ -421,6 +429,7 @@ def sync_all_symbols(
                 throttler=throttler,
                 tracker=tracker,
                 initial_candle_count=initial_candle_count,
+                on_progress=on_progress,
             )
         except httpx.HTTPError as exc:
             logger.warning(
@@ -484,6 +493,31 @@ def run_once(
         },
     )
 
+    # A cold start pushes ~120 candles one request at a time (~2-3 min). Keep the
+    # heartbeat fresh meanwhile so the dashboard does not show the worker as stale.
+    last_beat = time.monotonic()
+
+    def _keepalive() -> None:
+        nonlocal last_beat
+        if time.monotonic() - last_beat < HEARTBEAT_KEEPALIVE_SECONDS:
+            return
+        last_beat = time.monotonic()
+        try:
+            api.send_heartbeat(
+                build_heartbeat_payload(
+                    worker_id="win-mt5-1",
+                    account=account,
+                    symbol=symbol_specs.symbol,
+                    server_time_offset_seconds=offset_seconds,
+                    mt5_connected=True,
+                )
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Keep-alive heartbeat failed",
+                extra={"extra_data": {"error": str(exc)}},
+            )
+
     latest_by_symbol = sync_all_symbols(
         client=client,
         api=api,
@@ -492,6 +526,7 @@ def run_once(
         offset_seconds=offset_seconds,
         throttlers=throttlers if throttlers is not None else {},
         tracker=tracker or CandleSyncTracker(),
+        on_progress=_keepalive,
     )
 
     # Refresh heartbeat after candle sync so cloud status never expires on cold start
