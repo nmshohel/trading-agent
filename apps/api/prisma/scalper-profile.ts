@@ -31,6 +31,17 @@ const SHARED_MTF = {
   minScore: 3,
 };
 
+/** Shared ICT Killzone settings for both saved models. */
+const ICT_KILLZONE = {
+  ...SHARED_MTF,
+  slBufferAtr: 0.25,
+  maxSlAtrM5: 3.0,
+  minScore: 2,
+  killzones: "7-10,12-15",
+  requireBias: true,
+  targetMode: "fixed",
+};
+
 /**
  * Multi-symbol M3-entry strategies (worker priority order). `isActive` reflects the
  * 90-day replay backtest (Gold/Silver 89 days, BTC 69 days, 2R targets):
@@ -48,6 +59,28 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
   isActive: boolean;
   parameters: Record<string, unknown>;
 }> = [
+  // ICT Killzone (Silver Bullet / 2022 model): session liquidity sweep -> M5 MSS
+  // -> FVG retrace, London 07-10 / NY 12-15 UTC. 88-day replay (XAU/XAG/EUR/GBP,
+  // 2026-12-18): fixed 1R 17 trades 64.7% win +5R DD 3R (Gold alone 11 trades
+  // 81.8% win); fixed 1.5R 16 trades 56% win +6.5R. Small sample: forward-test on demo.
+  // Only one of the two models should be active at a time (they share the setups).
+  // `symbols` here IS enforced by these strategies (base-symbol prefix match).
+  {
+    // Model 1: Gold only, fixed 1R -> highest win rate
+    name: "ict_killzone_gold_1r",
+    isActive: true,
+    parameters: { ...ICT_KILLZONE, symbols: ["XAUUSD"], targetRewardRisk: 1.0 },
+  },
+  {
+    // Model 2: Gold/Silver/EUR/GBP, fixed 1.5R -> most total R
+    name: "ict_killzone_1_5r",
+    isActive: false,
+    parameters: {
+      ...ICT_KILLZONE,
+      symbols: ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD"],
+      targetRewardRisk: 1.5,
+    },
+  },
   { name: "smc_scalper_v1", isActive: true, parameters: SMC_SCALPER_PARAMETERS },
   {
     name: "cisd_v1",

@@ -27,7 +27,6 @@ from typing import Any, Literal
 
 from app.market.instruments import resolve_instrument_profile
 from app.mt5.market_data import CandleBar, SupportedTimeframe
-from app.strategy.mtf_base import MtfStrategyBase
 from app.strategy.registry import STRATEGY_CLASSES
 from app.strategy.signal import StrategyContext
 
@@ -178,9 +177,10 @@ def _check_exit(pos: _Open, bar: CandleBar) -> tuple[Decimal, Literal["SL", "TP"
 def _build(name: str, digits: int, params: dict[str, float] | None) -> Any:
     """Build a registry strategy; overrides are applied only where the class accepts them."""
     cls = STRATEGY_CLASSES[name]
-    accepted = set(inspect.signature(cls.__init__).parameters) | set(  # type: ignore[misc]
-        inspect.signature(MtfStrategyBase.__init__).parameters
-    )
+    accepted: set[str] = set()
+    for klass in getattr(cls, "__mro__", (cls,)):
+        if "__init__" in vars(klass) and klass is not object:
+            accepted |= set(inspect.signature(klass.__init__).parameters)
     kwargs = {k: v for k, v in (params or {}).items() if k in accepted}
     return cls(price_digits=digits, **kwargs)
 
