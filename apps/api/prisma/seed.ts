@@ -124,7 +124,7 @@ async function main() {
       create: {
         name: def.name,
         version: "1.0.0",
-        timeframe: "M3",
+        timeframe: def.timeframe ?? "M3",
         isActive: def.isActive,
         parameters: def.parameters as Prisma.InputJsonValue,
       },
