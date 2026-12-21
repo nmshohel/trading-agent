@@ -40,3 +40,6 @@ Thumbs.db
 
 .vercel
 .env*.local
+
+# Worker runtime state (indicator-exit tracking)
+apps/worker/state/

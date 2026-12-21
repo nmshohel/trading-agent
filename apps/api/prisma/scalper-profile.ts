@@ -81,6 +81,24 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
       targetRewardRisk: 1.5,
     },
   },
+  {
+    // Ema-21-144 (owner spec): Gold M5 EMA21/EMA144 cross, London + NY only, exit on an
+    // M5 close back through EMA21 (worker indicator-exit job). Protective SL beyond
+    // EMA144 (required for sizing); TP parked at 10R. 88-day replay (2026-12-21, 0.01
+    // lot): 105 trades, 29.5% win, +$54.62, PF 1.11, max DD $127.18. Enabled by owner.
+    name: "Ema-21-144",
+    isActive: true,
+    parameters: {
+      symbols: ["XAUUSD"],
+      entryTimeframe: "M5",
+      emaFast: 21,
+      emaSlow: 144,
+      stopBufferAtr: 0.5,
+      minStopAtr: 1.0,
+      maxSpreadToRisk: 0.25,
+      targetRewardRisk: 10.0,
+    },
+  },
   { name: "smc_scalper_v1", isActive: true, parameters: SMC_SCALPER_PARAMETERS },
   {
     name: "cisd_v1",

@@ -192,6 +192,7 @@ def replay_symbols(
     spreads: dict[str, Decimal] | None = None,
     strategy_params: dict[str, float] | None = None,
     strategy_names: list[str] | None = None,
+    entry_minutes: int = 3,
 ) -> ReplayReport:
     cfg = cfg or ReplayConfig()
     report = ReplayReport()
@@ -201,7 +202,8 @@ def replay_symbols(
     events: list[tuple[datetime, str, int]] = []
     for sym, m1 in m1_by_symbol.items():
         m1s = sorted(m1, key=lambda b: b.candle_time)
-        m3 = resample(m1s, 3, "M3")
+        # Entry bars (M3 by default; 1 -> M1 entries on the raw M1 bars)
+        m3 = m1s if entry_minutes == 1 else resample(m1s, entry_minutes, "M3")
         frames[sym] = {
             "M1": m1s,
             "M3": m3,
@@ -209,7 +211,7 @@ def replay_symbols(
             "M15": resample(m1s, 15, "M15"),
         }
         for i, b in enumerate(m3):
-            events.append((b.candle_time + timedelta(minutes=3), sym, i))
+            events.append((b.candle_time + timedelta(minutes=entry_minutes), sym, i))
     events.sort()
     if not events:
         return report

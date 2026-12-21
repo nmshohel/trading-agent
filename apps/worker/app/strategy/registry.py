@@ -12,6 +12,7 @@ from typing import Any
 from app.strategy.base import BaseStrategy
 from app.strategy.cisd_v1 import CisdV1Strategy
 from app.strategy.crt_v1 import CrtV1Strategy
+from app.strategy.ema_21_144 import Ema21144Strategy
 from app.strategy.ict_killzone_v1 import (
     IctKillzone15RStrategy,
     IctKillzoneGold1RStrategy,
@@ -68,6 +69,13 @@ _SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
         "rejectionClose": "rejection_close",
         "symbols": "symbols",
     },
+    "Ema-21-144": {
+        "emaFast": "ema_fast",
+        "emaSlow": "ema_cross_slow",
+        "stopBufferAtr": "stop_buffer_atr",
+        "minStopAtr": "min_stop_atr",
+        "symbols": "symbols",
+    },
     "crt_v1": {
         "minRangeAtr": "min_range_atr",
         "maxRangeAtr": "max_range_atr",
@@ -79,6 +87,7 @@ STRATEGY_CLASSES: dict[str, Callable[..., BaseStrategy]] = {
     "ict_killzone_gold_1r": IctKillzoneGold1RStrategy,
     "ict_killzone_1_5r": IctKillzone15RStrategy,
     "ict_killzone_v1": IctKillzoneV1Strategy,
+    "Ema-21-144": Ema21144Strategy,
     "smc_scalper_v1": SmcScalperV1Strategy,
     "cisd_v1": CisdV1Strategy,
     "turtle_soup_v1": TurtleSoupV1Strategy,

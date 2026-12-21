@@ -39,6 +39,8 @@ class StrategyContext(BaseModel):
     m15_bars: list[CandleBar]
     m5_bars: list[CandleBar] = Field(default_factory=list)
     m3_bars: list[CandleBar] = Field(default_factory=list)
+    # Longer M5 history for slow indicators (EMA144); empty unless a strategy needs it
+    m5_history_bars: list[CandleBar] = Field(default_factory=list)
     current_bid: Decimal
     current_ask: Decimal
     max_spread: Decimal

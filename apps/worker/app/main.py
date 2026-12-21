@@ -17,6 +17,11 @@ from app.ai.client import AiAnalyzer
 from app.api_client import WorkerApiClient
 from app.config import WorkerConfig
 from app.jobs.command_consumer import process_pending_commands
+from app.jobs.indicator_exit import (
+    EXIT_RULE_STRATEGIES,
+    IndicatorExitTracker,
+    run_indicator_exits,
+)
 from app.jobs.market_scan import run_market_scan
 from app.jobs.position_sync import run_position_sync
 from app.jobs.proposal_expiry import run_proposal_expiry
@@ -49,6 +54,7 @@ from app.queue.pubsub import SseEventPublisher
 from app.queue.streams import TradingCommandStream
 from app.risk.exposure import OpenExposure, bot_exposures, correlated_blocked_directions
 from app.strategy.base import BaseStrategy
+from app.strategy.ema_21_144 import EMA_HISTORY_BARS
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
 from app.strategy.xauusd_ew_v1 import XauusdElliottWaveV1Strategy
 from app.strategy.xauusd_v1 import XauusdV1Strategy
@@ -199,6 +205,7 @@ def run_multi_symbol_scan(
     symbol_last_trade_at: dict[str, datetime],
     now_utc: datetime | None = None,
     notifier: TelegramNotifier | None = None,
+    exit_tracker: IndicatorExitTracker | None = None,
 ) -> int:
     """Scan `symbols` on their newest closed M3 candle (M15 bias, M5 setup, M3 entry).
 
@@ -280,6 +287,12 @@ def run_multi_symbol_scan(
         h1_bars = fetch_closed_candles(client, symbol, "H1", 220, offset_seconds)
         if not m15_bars:
             continue
+        # Slow-EMA strategies need a long M5 history; fetch it only when one is active
+        m5_history = (
+            fetch_closed_candles(client, symbol, "M5", EMA_HISTORY_BARS, offset_seconds)
+            if any(str(r.get("name")) in EXIT_RULE_STRATEGIES for r in rows)
+            else []
+        )
 
         cooldown_until = settings_cooldown
         last_trade = symbol_last_trade_at.get(symbol)
@@ -309,6 +322,7 @@ def run_multi_symbol_scan(
                     m15_bars=m15_bars,
                     m5_bars=m5_bars,
                     m3_bars=m3_bars,
+                    m5_history_bars=m5_history,
                     now_utc=now,
                     kill_switch_active=bool(runtime.get("killSwitchActive", False)),
                     is_paused=bool(runtime.get("isPaused", False)),
@@ -358,6 +372,14 @@ def run_multi_symbol_scan(
                     if key:
                         scanned_dedup_keys.add(str(key))
                 symbol_last_trade_at[symbol] = now
+                if exit_tracker is not None and strategy.name in EXIT_RULE_STRATEGIES:
+                    # Its exit is an indicator rule: remember the trade for the exit job
+                    exit_tracker.track(
+                        proposal_id=str(proposal.get("id")),
+                        strategy=strategy.name,
+                        symbol=symbol,
+                        direction=str(proposal.get("direction")),
+                    )
                 # Optimistically account for the new trade so later symbols in this
                 # cycle respect the global/symbol limits and correlation guard.
                 daily_trades += 1
@@ -662,6 +684,9 @@ def main(argv: list[str] | None = None) -> int:
         last_scanned: dict[str, datetime] = {}
         symbol_last_trade_at: dict[str, datetime] = {}
         scanned_dedup_keys: set[str] = set()
+        exit_tracker = IndicatorExitTracker()
+        exit_checked: dict[int, datetime] = {}
+        exit_attempts: dict[tuple[int, datetime], int] = {}
         broker_account_id: str | None = None
         offset_seconds = 0
         symbols: list[str] = [config.mt5_symbol]
@@ -714,9 +739,29 @@ def main(argv: list[str] | None = None) -> int:
                         scanned_dedup_keys=scanned_dedup_keys,
                         symbol_last_trade_at=symbol_last_trade_at,
                         notifier=notifier,
+                        exit_tracker=exit_tracker,
                     )
                     for sym in due:
                         last_scanned[sym] = latest_by_symbol[sym]
+
+                # Rule-based exits (Ema-21-144: M5 close beyond EMA21)
+                if broker_account_id:
+                    try:
+                        run_indicator_exits(
+                            client=client,
+                            api=api,
+                            config=config,
+                            locks=locks,
+                            tracker=exit_tracker,
+                            offset_seconds=offset_seconds,
+                            checked=exit_checked,
+                            attempts=exit_attempts,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Indicator exit job error",
+                            extra={"extra_data": {"error": str(exc)}},
+                        )
 
                 # Process EXECUTE_PROPOSAL & CLOSE_POSITION commands from Redis Streams
                 try:
