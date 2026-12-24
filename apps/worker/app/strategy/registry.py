@@ -12,6 +12,7 @@ from typing import Any
 from app.strategy.base import BaseStrategy
 from app.strategy.cisd_v1 import CisdV1Strategy
 from app.strategy.crt_v1 import CrtV1Strategy
+from app.strategy.ema_20_low_high import Ema20LowHighStrategy
 from app.strategy.ema_21_144 import Ema21144Strategy
 from app.strategy.ict_killzone_v1 import (
     IctKillzone15RStrategy,
@@ -76,6 +77,15 @@ _SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
         "minStopAtr": "min_stop_atr",
         "symbols": "symbols",
     },
+    "Ema-20-Low-High": {
+        "emaPeriod": "ema_period",
+        "stopBufferAtr": "stop_buffer_atr",
+        "minStopAtr": "min_stop_atr",
+        "freshBreak": "fresh_break",
+        "m15Trend": "m15_trend",
+        "sessions": "sessions",
+        "symbols": "symbols",
+    },
     "crt_v1": {
         "minRangeAtr": "min_range_atr",
         "maxRangeAtr": "max_range_atr",
@@ -88,6 +98,7 @@ STRATEGY_CLASSES: dict[str, Callable[..., BaseStrategy]] = {
     "ict_killzone_1_5r": IctKillzone15RStrategy,
     "ict_killzone_v1": IctKillzoneV1Strategy,
     "Ema-21-144": Ema21144Strategy,
+    "Ema-20-Low-High": Ema20LowHighStrategy,
     "smc_scalper_v1": SmcScalperV1Strategy,
     "cisd_v1": CisdV1Strategy,
     "turtle_soup_v1": TurtleSoupV1Strategy,

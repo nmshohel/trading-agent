@@ -52,7 +52,7 @@ const ICT_KILLZONE = {
  *   smc_scalper_v1   +1.0R /  44 trades (and -8R when run with CISD) -> off (owner, 2026-12-21)
  *   turtle_soup_v1  negative in every 30- and 90-day run           -> off
  *   crt_v1          negative in every 90-day run                    -> off
- * Owner choice 2026-12-21: only Ema-21-144 is active; everything else is off.
+ * Owner choice 2026-12-24: only Ema-20-Low-High is active; everything else is off.
  * Toggle any of them from the Settings page.
  */
 export const MULTI_SYMBOL_STRATEGIES: Array<{
@@ -88,9 +88,9 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
     // Ema-21-144 (owner spec): Gold M5 EMA21/EMA144 cross, London + NY only, exit on an
     // M5 close back through EMA21 (worker indicator-exit job). Protective SL beyond
     // EMA144 (required for sizing); TP parked at 10R. 88-day replay (2026-12-21, 0.01
-    // lot): 105 trades, 29.5% win, +$54.62, PF 1.11, max DD $127.18. Enabled by owner.
+    // lot): 105 trades, 29.5% win, +$54.62, PF 1.11, max DD $127.18. Off since 2026-12-24.
     name: "Ema-21-144",
-    isActive: true,
+    isActive: false,
     timeframe: "M5",
     parameters: {
       symbols: ["XAUUSD"],
@@ -99,6 +99,31 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
       emaSlow: 144,
       stopBufferAtr: 0.5,
       minStopAtr: 1.0,
+      maxSpreadToRisk: 0.25,
+      targetRewardRisk: 10.0,
+    },
+  },
+  {
+    // Ema-20-Low-High (owner spec): Gold M5 channel of EMA20(high) / EMA20(low), London/NY
+    // overlap (12-16 UTC) only, with the M15 trend (close > EMA50 > EMA200, EMA50 rising;
+    // mirror for SELL). BUY on the first close above EMA20(high), SELL on the first close
+    // below EMA20(low); exit on an M5 close beyond the opposite band (worker
+    // indicator-exit job). Protective SL beyond the opposite band (1 ATR buffer, >= 1.5
+    // ATR); TP parked at 10R. 88-day Gold replay (2026-12-24): 81 trades, 34.6% win,
+    // +15.87R, PF 1.51, max DD 11.1R (without the M15 filter: 242 trades, -4.78R).
+    // Enabled by the owner 2026-12-24 (DEMO).
+    name: "Ema-20-Low-High",
+    isActive: true,
+    timeframe: "M5",
+    parameters: {
+      symbols: ["XAUUSD"],
+      entryTimeframe: "M5",
+      emaPeriod: 20,
+      sessions: ["LONDON_NY_OVERLAP"],
+      freshBreak: true,
+      m15Trend: "strict",
+      stopBufferAtr: 1.0,
+      minStopAtr: 1.5,
       maxSpreadToRisk: 0.25,
       targetRewardRisk: 10.0,
     },
@@ -130,10 +155,10 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
 /** Risk profile for multi-symbol trading across Gold, Silver and BTC. */
 export const SCALPER_RISK_PROFILE = {
   riskPercent: "0.50",
-  dailyLossLimit: "2.00",
-  weeklyLossLimit: "5.00",
+  dailyLossLimit: "10.00",
+  weeklyLossLimit: "20.00",
   maxPositions: 3,
-  maxDailyTrades: 7,
+  maxDailyTrades: 10,
   maxPendingProposals: 3,
   minRewardRisk: "2.00",
   approvalExpirySeconds: 60,

@@ -1,10 +1,12 @@
-"""Indicator-based exits for strategies whose exit is a rule, not a TP (Ema-21-144).
+"""Indicator-based exits for strategies whose exit is a rule, not a TP.
 
 When the worker creates a proposal for such a strategy it records the proposal id
 here (persisted to disk, so a restart keeps managing open trades). Every loop the
 job looks at the bot's open MT5 positions; for a tracked one it waits for the next
 closed M5 candle after the fill and closes the position at market when the exit rule
-fires (BUY: M5 close below EMA21, SELL: M5 close above EMA21).
+fires:
+  Ema-21-144       BUY: M5 close below EMA21, SELL: M5 close above EMA21
+  Ema-20-Low-High  BUY: M5 close below EMA20(low), SELL: M5 close above EMA20(high)
 
 The close goes straight to MT5 under the account execution lock. Position sync then
 reports the position as CLOSED to the API from the deal history, exactly like a TP
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -37,13 +40,25 @@ from app.mt5.execution import (
 from app.mt5.market_data import CandleBar, fetch_closed_candles, fetch_live_tick, mt5_epoch_to_utc
 from app.mt5.symbols import verify_symbol
 from app.queue.locks import ExecutionLockManager
-from app.strategy.ema_21_144 import EMA_HISTORY_BARS, STRATEGY_NAME, ema21_exit_due
+from app.strategy import ema_20_low_high, ema_21_144
+from app.strategy.ema_21_144 import EMA_HISTORY_BARS
 
 logger = get_logger("trading_worker.indicator_exit")
 
 DEFAULT_STATE_PATH = Path(__file__).resolve().parents[2] / "state" / "indicator_exit.json"
-# Strategies whose positions this job manages
-EXIT_RULE_STRATEGIES = frozenset({STRATEGY_NAME})
+Direction = Literal["BUY", "SELL"]
+# Strategies whose positions this job manages: (exit rule, exit level label by direction)
+EXIT_RULES: dict[str, tuple[Callable[[list[CandleBar], Direction], bool], dict[str, str]]] = {
+    ema_21_144.STRATEGY_NAME: (
+        ema_21_144.ema21_exit_due,
+        {"BUY": "below EMA21", "SELL": "above EMA21"},
+    ),
+    ema_20_low_high.STRATEGY_NAME: (
+        ema_20_low_high.ema_band_exit_due,
+        {"BUY": "below EMA20(low)", "SELL": "above EMA20(high)"},
+    ),
+}
+EXIT_RULE_STRATEGIES = frozenset(EXIT_RULES)
 M5 = timedelta(minutes=5)
 KEEP_DAYS = 14
 MAX_ATTEMPTS_PER_CANDLE = 3
@@ -192,10 +207,11 @@ def run_indicator_exits(
         if last.candle_time + M5 <= opened or checked.get(ticket) == last.candle_time:
             continue
         checked[ticket] = last.candle_time
-        direction: Literal["BUY", "SELL"] = (
+        direction: Direction = (
             "BUY" if int(getattr(pos, "type", ORDER_TYPE_BUY)) == ORDER_TYPE_BUY else "SELL"
         )
-        if not ema21_exit_due(bars, direction):
+        exit_due, exit_labels = EXIT_RULES[str(info.get("strategy"))]
+        if not exit_due(bars, direction):
             continue
 
         login = str(config.mt5_account_login)
@@ -215,7 +231,6 @@ def run_indicator_exits(
         finally:
             locks.release(login, token)
 
-        side = "below" if direction == "BUY" else "above"
         meta = {
             "symbol": symbol,
             "brokerPositionId": str(ticket),
@@ -230,7 +245,7 @@ def run_indicator_exits(
             closed += 1
             message = (
                 f"{symbol} {direction} #{ticket} closed by {info.get('strategy')} exit: "
-                f"M5 close {last.close} {side} EMA21"
+                f"M5 close {last.close} {exit_labels[direction]}"
             )
             logger.info(message, extra={"extra_data": meta})
             api.send_event(severity="INFO", message=message, metadata=meta)

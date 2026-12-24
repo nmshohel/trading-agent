@@ -723,6 +723,26 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         last_pos_sync = now
 
+                # Rule-based exits (Ema-21-144, Ema-20-Low-High) run BEFORE the scan, so a trade
+                # closed on this M5 candle frees the symbol for a reverse entry right away
+                if broker_account_id:
+                    try:
+                        run_indicator_exits(
+                            client=client,
+                            api=api,
+                            config=config,
+                            locks=locks,
+                            tracker=exit_tracker,
+                            offset_seconds=offset_seconds,
+                            checked=exit_checked,
+                            attempts=exit_attempts,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Indicator exit job error",
+                            extra={"extra_data": {"error": str(exc)}},
+                        )
+
                 # Scan each symbol once per newly closed M3 candle
                 due = [
                     sym
@@ -743,25 +763,6 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     for sym in due:
                         last_scanned[sym] = latest_by_symbol[sym]
-
-                # Rule-based exits (Ema-21-144: M5 close beyond EMA21)
-                if broker_account_id:
-                    try:
-                        run_indicator_exits(
-                            client=client,
-                            api=api,
-                            config=config,
-                            locks=locks,
-                            tracker=exit_tracker,
-                            offset_seconds=offset_seconds,
-                            checked=exit_checked,
-                            attempts=exit_attempts,
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Indicator exit job error",
-                            extra={"extra_data": {"error": str(exc)}},
-                        )
 
                 # Process EXECUTE_PROPOSAL & CLOSE_POSITION commands from Redis Streams
                 try:
