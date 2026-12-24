@@ -335,12 +335,12 @@ export default function SettingsPage() {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-400">
-                      Max Trades / Day (1 – 20)
+                      Max Trades / Day (1 – 100)
                     </span>
                     <input
                       type="number"
                       min={1}
-                      max={20}
+                      max={100}
                       defaultValue={s.maxDailyTrades ?? 5}
                       onChange={(e) =>
                         setRiskPatch((p) => ({
@@ -371,7 +371,7 @@ export default function SettingsPage() {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-400">
-                      Daily Loss Limit % (0.25 – 5.00)
+                      Daily Loss Limit % (0.25 – 10.00)
                     </span>
                     <input
                       defaultValue={s.dailyLossLimit}
@@ -386,7 +386,7 @@ export default function SettingsPage() {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-400">
-                      Weekly Loss Limit % (0.50 – 10.00)
+                      Weekly Loss Limit % (0.50 – 20.00)
                     </span>
                     <input
                       defaultValue={s.weeklyLossLimit}

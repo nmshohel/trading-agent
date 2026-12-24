@@ -33,7 +33,7 @@ class WorkerConfig(BaseSettings):
     mt5_symbols: str = Field(default="")
 
     # Multi-symbol scalping guards
-    max_trades_per_symbol_per_day: int = Field(default=3, ge=1, le=20)
+    max_trades_per_symbol_per_day: int = Field(default=3, ge=1, le=100)
     symbol_cooldown_minutes: int = Field(default=15, ge=0, le=240)
 
     # Optional Telegram alerts (leave empty to disable)
