@@ -205,7 +205,7 @@ export default function TradeHistoryPage() {
             <table className="w-full text-left text-xs font-mono">
               <thead className="border-b border-slate-800 text-slate-400">
                 <tr>
-                  <th className="px-4 py-2.5">Time (UTC)</th>
+                  <th className="px-4 py-2.5">Time (BD time)</th>
                   <th className="px-4 py-2.5">Action</th>
                   <th className="px-4 py-2.5">Side / Vol</th>
                   <th className="px-4 py-2.5">Fill</th>
@@ -218,7 +218,7 @@ export default function TradeHistoryPage() {
                 {(ordersQuery.data?.orders ?? []).map((o) => (
                   <tr key={o.id}>
                     <td className="px-4 py-2.5">
-                      {o.createdAt.slice(0, 19).replace("T", " ")}
+                      {bdTime(o.createdAt)}
                     </td>
                     <td className="px-4 py-2.5">{o.actionType}</td>
                     <td className="px-4 py-2.5">
