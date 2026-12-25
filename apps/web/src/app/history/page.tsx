@@ -20,6 +20,21 @@ interface ClosedPosition {
   closedAt: string | null;
 }
 
+/** Instrument name for a broker symbol (XAUUSDm -> Gold), like the worker's profiles. */
+function instrumentOf(symbol: string): { label: string; className: string } {
+  const s = symbol.toUpperCase();
+  if (s.startsWith("XAU") || s.startsWith("GOLD")) {
+    return { label: "Gold", className: "bg-amber-500/15 text-amber-300" };
+  }
+  if (s.startsWith("BTC") || s.startsWith("XBT")) {
+    return { label: "BTC", className: "bg-orange-500/15 text-orange-300" };
+  }
+  if (s.startsWith("XAG") || s.startsWith("SILVER")) {
+    return { label: "Silver", className: "bg-slate-400/15 text-slate-200" };
+  }
+  return { label: symbol, className: "bg-slate-800 text-slate-300" };
+}
+
 /** "2026-12-25 13:05:00" (UTC) from an ISO timestamp. */
 function utcTime(iso: string | null): string {
   return iso ? iso.slice(0, 19).replace("T", " ") : "—";
@@ -95,6 +110,7 @@ export default function TradeHistoryPage() {
               <thead className="border-b border-slate-800 text-slate-400">
                 <tr>
                   <th className="px-4 py-2.5">Ticket</th>
+                  <th className="px-4 py-2.5">Instrument</th>
                   <th className="px-4 py-2.5">Side</th>
                   <th className="px-4 py-2.5">Vol</th>
                   <th className="px-4 py-2.5">Entry (UTC)</th>
@@ -106,42 +122,53 @@ export default function TradeHistoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {(closedQuery.data?.positions ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-4 py-2.5">#{p.brokerPositionId}</td>
-                    <td className="px-4 py-2.5">{p.side}</td>
-                    <td className="px-4 py-2.5">{p.volume}</td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
-                      {utcTime(p.openedAt)}
-                    </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
-                      {utcTime(p.closedAt)}
-                    </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
-                      {heldFor(p.openedAt, p.closedAt)}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      {p.openPrice} → {p.closePrice ?? "—"}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      {p.commission} / {p.swap}
-                    </td>
-                    <td
-                      className={`px-4 py-2.5 font-bold ${
-                        Number(p.profit) >= 0
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }`}
-                    >
-                      {p.profit} {p.accountCurrency ?? "USC"} ($
-                      {p.usdEquivalent.profit})
-                    </td>
-                  </tr>
-                ))}
+                {(closedQuery.data?.positions ?? []).map((p) => {
+                  const inst = instrumentOf(p.symbol);
+                  return (
+                    <tr key={p.id}>
+                      <td className="px-4 py-2.5">#{p.brokerPositionId}</td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`rounded px-2 py-0.5 font-semibold ${inst.className}`}
+                        >
+                          {inst.label}
+                        </span>{" "}
+                        <span className="text-slate-500">{p.symbol}</span>
+                      </td>
+                      <td className="px-4 py-2.5">{p.side}</td>
+                      <td className="px-4 py-2.5">{p.volume}</td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        {utcTime(p.openedAt)}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        {utcTime(p.closedAt)}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        {heldFor(p.openedAt, p.closedAt)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {p.openPrice} → {p.closePrice ?? "—"}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {p.commission} / {p.swap}
+                      </td>
+                      <td
+                        className={`px-4 py-2.5 font-bold ${
+                          Number(p.profit) >= 0
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        {p.profit} {p.accountCurrency ?? "USC"} ($
+                        {p.usdEquivalent.profit})
+                      </td>
+                    </tr>
+                  );
+                })}
                 {(closedQuery.data?.positions ?? []).length === 0 && (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={10}
                       className="px-4 py-6 text-center text-slate-500"
                     >
                       No closed trades yet.
