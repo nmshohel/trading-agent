@@ -23,7 +23,8 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
     isActive: true,
     timeframe: "M5",
     parameters: {
-      symbols: ["XAUUSD"],
+      // BTC added by the owner 2026-12-25 (not backtested on BTC)
+      symbols: ["XAUUSD", "BTCUSD"],
       entryTimeframe: "M5",
       emaPeriod: 20,
       sessions: ["LONDON_NY_OVERLAP"],
