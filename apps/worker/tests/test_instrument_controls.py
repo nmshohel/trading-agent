@@ -30,6 +30,11 @@ def test_sessions_come_from_settings_in_canonical_order() -> None:
     assert instrument_controls(GOLD_PROFILE, cfg) == (True, ("ASIAN", "NEW_YORK"))
 
 
+def test_london_new_york_overlap_can_be_picked() -> None:
+    cfg = {"instruments": {"GOLD": {"enabled": True, "sessions": ["LONDON_NY_OVERLAP"]}}}
+    assert instrument_controls(GOLD_PROFILE, cfg) == (True, ("LONDON_NY_OVERLAP",))
+
+
 def test_bad_values_are_ignored() -> None:
     cfg = {
         "instruments": {

@@ -11,28 +11,28 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
   parameters: Record<string, unknown>;
 }> = [
   {
-    // Ema-20-Low-High (owner spec): Gold M5 channel of EMA20(high) / EMA20(low), London/NY
-    // overlap (12-16 UTC) only, with the M15 trend (close > EMA50 > EMA200, EMA50 rising;
-    // mirror for SELL). BUY on the first close above EMA20(high), SELL on the first close
-    // below EMA20(low); exit on an M5 close beyond the opposite band (worker
-    // indicator-exit job). Protective SL beyond the opposite band (1 ATR buffer, >= 1.5
-    // ATR); TP parked at 10R. 88-day Gold replay (2026-12-24): 81 trades, 34.6% win,
-    // +15.87R, PF 1.51, max DD 11.1R (without the M15 filter: 242 trades, -4.78R).
+    // Ema-20-Low-High (owner spec): M5 channel of EMA20(high) / EMA20(low). BUY on the
+    // first close above EMA20(high), SELL on the first close below EMA20(low), with the M15
+    // trend (close > EMA50 > EMA200, EMA50 rising; mirror for SELL); exit on an M5 close
+    // beyond the opposite band (worker indicator-exit job). Protective SL beyond the
+    // opposite band (1 ATR buffer, >= 1.5 ATR); TP parked at 10R.
+    // Instruments and trading hours come only from the owner's Instruments & Sessions
+    // setting (2026-12-25). The backtests used the London/NY overlap (12-16 UTC): 88-day
+    // Gold replay (2026-12-24) 81 trades, 34.6% win, +15.87R, PF 1.51, max DD 11.1R;
+    // 69-day BTC replay (2026-12-25) 83 trades, +14.13R, max DD 12.1R.
     // Enabled by the owner 2026-12-24 (DEMO).
     name: "Ema-20-Low-High",
     isActive: true,
     timeframe: "M5",
     parameters: {
-      // BTC added by the owner 2026-12-25 (not backtested on BTC)
-      symbols: ["XAUUSD", "BTCUSD"],
       entryTimeframe: "M5",
       emaPeriod: 20,
-      sessions: ["LONDON_NY_OVERLAP"],
       freshBreak: true,
       m15Trend: "strict",
-      // Sideways filter (owner, 2026-12-25): no entry while M15 ADX(14) < 15.
-      // 100-day replay: 53 trades, +12.22R, max DD 6.3R (66 trades, +11.29R, 7.24R without).
-      m15AdxMin: 15,
+      // Sideways filter: no entry while M15 ADX(14) < m15AdxMin (0 = off; switched from
+      // Settings). Off by the owner 2026-12-25. Gold 100-day replay: 15 gave 53 trades,
+      // +12.22R, max DD 6.3R vs 66 trades, +11.29R, 7.24R off; on BTC it lowered the R.
+      m15AdxMin: 0,
       stopBufferAtr: 1.0,
       minStopAtr: 1.5,
       maxSpreadToRisk: 0.25,

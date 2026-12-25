@@ -14,7 +14,7 @@ pytest
 
 Never commit `.env` or MT5 passwords. Store broker credentials in Windows Credential Manager.
 
-## Strategy: `Ema-20-Low-High` (Gold, M5)
+## Strategy: `Ema-20-Low-High` (M5)
 
 The only strategy (`app/strategy/ema_20_low_high.py`, registered in
 `app/strategy/registry.py`). The worker scans every closed M3 candle and acts on the M5
@@ -22,7 +22,7 @@ candle that just closed:
 
 | Step | Timeframe | Rule |
 |------|-----------|------|
-| Time | — | London / New York overlap only (12–16 UTC) |
+| Instruments / time | — | no filter of its own: the Settings page's Instruments & Sessions decide which instruments trade and when |
 | Trend | M15 | BUY needs close > EMA50 > EMA200 with EMA50 rising; mirror for SELL |
 | Sideways filter | M15 | optional `m15AdxMin`: no entry while ADX(14) is below it (0 = off) |
 | Entry | M5 | BUY on the first close above EMA20(high), SELL on the first close below EMA20(low) |

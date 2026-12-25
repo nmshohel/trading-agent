@@ -17,7 +17,13 @@ const DecimalStringSchema = (min: number, max: number) =>
 /** Instruments the owner can switch on/off, keyed like the worker's asset classes. */
 export const INSTRUMENT_KEYS = ["GOLD", "SILVER", "CRYPTO"] as const;
 /** Sessions (UTC hours as the worker defines them); ALL = around the clock. */
-export const TRADING_SESSIONS = ["ASIAN", "LONDON", "NEW_YORK", "ALL"] as const;
+export const TRADING_SESSIONS = [
+  "ASIAN",
+  "LONDON",
+  "LONDON_NY_OVERLAP",
+  "NEW_YORK",
+  "ALL",
+] as const;
 
 const InstrumentControlSchema = z
   .object({

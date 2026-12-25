@@ -101,7 +101,8 @@ def effective_deviation_points(
     return max(settings_points, int((profile.max_deviation_price / point).to_integral_value()))
 
 
-TRADING_SESSIONS: tuple[str, ...] = ("ASIAN", "LONDON", "NEW_YORK", "ALL")
+# Sessions the owner can pick (hours in app.market.features.SESSION_UTC_HOURS)
+TRADING_SESSIONS: tuple[str, ...] = ("ASIAN", "LONDON", "LONDON_NY_OVERLAP", "NEW_YORK", "ALL")
 
 
 def instrument_controls(

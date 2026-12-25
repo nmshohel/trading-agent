@@ -94,15 +94,23 @@ def test_no_trade_inside_channel_stale_or_wrong_symbol() -> None:
     bars = _bars(FLAT + [2003.0])
     late = bars[-1].candle_time + timedelta(minutes=15)
     assert strat.evaluate(_ctx(bars, now_utc=late)) is None  # stale signal
-    assert strat.evaluate(_ctx(bars, symbol="XAGUSDm")) is None  # Gold only
+    # No instrument filter of its own: Silver / BTC trade when the Settings allow them
+    assert strat.evaluate(_ctx(bars, symbol="XAGUSDm")) is not None
 
 
-def test_only_in_london_new_york_overlap() -> None:
+def test_trading_hours_come_from_the_instrument_sessions_only() -> None:
     strat = Ema20LowHighStrategy()
-    for hour, ok in ((11, False), (12, True), (15, True), (16, False), (19, False)):
-        start = datetime(2026, 12, 9, hour, 0, tzinfo=UTC) - timedelta(minutes=5)
-        bars = _bars(FLAT + [2003.0], last_start=start)  # signal read at hh:00:20
-        assert (strat.evaluate(_ctx(bars)) is not None) is ok, hour
+    cases = (
+        (["LONDON_NY_OVERLAP"], ((11, False), (12, True), (15, True), (16, False))),
+        (["ASIAN"], ((3, True), (13, False))),
+        (["ALL"], ((3, True), (13, True), (19, True))),
+    )
+    for sessions, hours in cases:
+        for hour, ok in hours:
+            start = datetime(2026, 12, 9, hour, 0, tzinfo=UTC) - timedelta(minutes=5)
+            bars = _bars(FLAT + [2003.0], last_start=start)  # signal read at hh:00:20
+            ctx = _ctx(bars, allowed_sessions=sessions)
+            assert (strat.evaluate(ctx) is not None) is ok, (sessions, hour)
 
 
 def test_fresh_break_needs_previous_close_inside() -> None:
@@ -135,9 +143,8 @@ def test_registry_builds_ema_20_low_high() -> None:
         "Ema-20-Low-High", parameters={"emaPeriod": 20, "freshBreak": False, "m15Trend": "ema"}
     )
     assert isinstance(strat, Ema20LowHighStrategy)
-    assert strat.fresh_break is False and strat.trades_symbol("XAUUSDc")
+    assert strat.fresh_break is False
     assert strat.m15_trend == "ema" and strat.stop_buffer_atr == D("1.0")
-    assert strat.sessions == ["LONDON_NY_OVERLAP"]
 
 
 def test_band_exit_rule_direction() -> None:

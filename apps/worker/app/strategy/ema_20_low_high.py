@@ -1,11 +1,14 @@
-"""Ema-20-Low-High: Gold M5 breakout of an EMA20-of-highs / EMA20-of-lows channel.
+"""Ema-20-Low-High: M5 breakout of an EMA20-of-highs / EMA20-of-lows channel.
 
 Rules (owner specification):
   BUY   a closed M5 candle closes ABOVE EMA20(high)
   SELL  a closed M5 candle closes BELOW EMA20(low)
   Exit  BUY when an M5 candle closes below EMA20(low), SELL when one closes above
         EMA20(high). The exit is managed by `app.jobs.indicator_exit`, not by the TP.
-  Time  London / New York overlap only (12-16 UTC); exits run any time.
+  When  no instrument or session filter of its own: the owner's Instruments &
+        Sessions setting decides which instruments may open trades and when (the
+        worker skips switched-off instruments and passes the ticked sessions as
+        `ctx.allowed_sessions`). Exits run any time.
 
 `m15_trend` keeps entries with the M15 trend: "strict" (default) = close > EMA50 >
 EMA200 with EMA50 rising for BUY (mirror for SELL), "ema" = EMA50 above/below EMA200
@@ -30,7 +33,6 @@ from typing import Any
 
 import pandas as pd
 
-from app.market.features import is_in_allowed_session
 from app.market.indicators import candles_to_dataframe, compute_adx, compute_ema
 from app.mt5.market_data import CandleBar
 from app.strategy.mtf_base import Direction, MtfStrategyBase, atr_of, iso_z, quantize, utc
@@ -75,8 +77,6 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         fresh_break: bool = True,
         m15_trend: str = "strict",
         m15_adx_min: float = 0.0,
-        sessions: list[str] | str | None = ("LONDON_NY_OVERLAP",),  # type: ignore[assignment]
-        symbols: list[str] | str | None = ("XAUUSD",),  # type: ignore[assignment]
         max_signal_age_seconds: int = 240,
         **kwargs: Any,
     ) -> None:
@@ -90,16 +90,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         self.m15_adx_min = float(m15_adx_min)
         if self.m15_trend not in ("strict", "ema", "off"):
             raise ValueError(f"m15_trend must be strict, ema or off, not {m15_trend!r}")
-        if isinstance(sessions, str):
-            sessions = sessions.split(",")
-        self.sessions = [s.strip().upper() for s in (sessions or []) if s.strip()]
-        if isinstance(symbols, str):
-            symbols = symbols.split(",")
-        self.symbols = tuple(s.strip().upper() for s in (symbols or []) if s.strip())
         self.max_signal_age_seconds = int(max_signal_age_seconds)
-
-    def trades_symbol(self, symbol: str) -> bool:
-        return not self.symbols or symbol.upper().startswith(self.symbols)
 
     def m15_trend_direction(self, m15: list[CandleBar]) -> Direction | None:
         """Direction of the M15 trend under the configured filter (None = no trend)."""
@@ -130,9 +121,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         return adx is None or adx < self.m15_adx_min
 
     def evaluate(self, ctx: StrategyContext) -> SetupCandidate | None:
-        if not self.trades_symbol(ctx.symbol) or not self.environment_ok(ctx):
-            return None
-        if not is_in_allowed_session(ctx.now_utc, self.sessions):
+        if not self.environment_ok(ctx):
             return None
         bars = sorted(ctx.m5_history_bars or ctx.m5_bars, key=lambda b: b.candle_time)
         if len(bars) < self.ema_period * 3:
@@ -213,7 +202,6 @@ class Ema20LowHighStrategy(MtfStrategyBase):
             dedup_key=dedup_key,
             deterministic_reasons=[
                 f"M5 close {c1:.2f} {broke} (high {h1:.2f} / low {l1:.2f})",
-                "London / New York overlap",
                 f"M15 trend filter: {self.m15_trend}",
                 *(
                     [f"Not sideways: M15 ADX >= {self.m15_adx_min:g}"]

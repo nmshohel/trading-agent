@@ -24,7 +24,7 @@ interface TradingSettings {
 }
 
 type InstrumentKey = "GOLD" | "SILVER" | "CRYPTO";
-type SessionKey = "ASIAN" | "LONDON" | "NEW_YORK" | "ALL";
+type SessionKey = "ASIAN" | "LONDON" | "LONDON_NY_OVERLAP" | "NEW_YORK" | "ALL";
 interface InstrumentControl {
   enabled: boolean;
   sessions: SessionKey[];
@@ -37,9 +37,12 @@ const INSTRUMENTS: { key: InstrumentKey; label: string }[] = [
   { key: "CRYPTO", label: "Bitcoin (BTCUSD)" },
 ];
 const SESSIONS: { key: SessionKey; label: string }[] = [
-  { key: "ASIAN", label: "Asian 00–08" },
-  { key: "LONDON", label: "London 07–16" },
-  { key: "NEW_YORK", label: "New York 12–21" },
+  // Bangladesh time (UTC+6); the worker's hours are Asian 00–08, London 07–16,
+  // overlap 12–16 and New York 12–21 UTC
+  { key: "ASIAN", label: "Asian 06:00–14:00" },
+  { key: "LONDON", label: "London 13:00–22:00" },
+  { key: "LONDON_NY_OVERLAP", label: "London/NY overlap 18:00–22:00" },
+  { key: "NEW_YORK", label: "New York 18:00–03:00" },
   { key: "ALL", label: "24 hours" },
 ];
 // The worker's built-in defaults, used until the owner saves their own choice
@@ -603,14 +606,14 @@ export default function SettingsPage() {
                 <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
                   <div className="space-y-1">
                     <h2 className="text-sm font-semibold">
-                      Instruments &amp; Sessions (UTC)
+                      Instruments &amp; Sessions (BD time)
                     </h2>
                     <p className="text-xs text-slate-400 max-w-3xl">
                       Choose which instruments the bot opens new trades on, and in
-                      which sessions. Switching one OFF stops new entries only:
-                      open positions keep their SL / TP and exits. A strategy&apos;s
-                      own time filter still applies (Ema-20-Low-High trades Gold
-                      12–16 only).
+                      which sessions: this is the only place that sets the trading
+                      hours. Switching one OFF stops new entries only: open
+                      positions keep their SL / TP and exits. Gold and Silver never
+                      trade on weekends or in the 03:00–04:00 rollover.
                     </p>
                   </div>
                   <div className="space-y-2">

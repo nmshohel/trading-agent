@@ -270,6 +270,16 @@ describe("Phase 4 API: trading settings bounds & weekly loss limit manual reset"
     });
     expect(audits).toContain("TRADING_SETTINGS_UPDATED");
 
+    // The London / New York overlap is a session of its own, kept in canonical order
+    const overlap = await patch({
+      instruments: { GOLD: { enabled: true, sessions: ["ALL", "LONDON_NY_OVERLAP"] } },
+    });
+    expect(overlap.status).toBe(200);
+    expect(overlap.body.settings.sessionWindows.instruments.GOLD.sessions).toEqual([
+      "LONDON_NY_OVERLAP",
+      "ALL",
+    ]);
+
     // Unknown instrument, unknown session, or no session at all: rejected
     expect((await patch({ instruments: { EURUSD: { enabled: true, sessions: ["ALL"] } } })).status).toBe(400);
     expect((await patch({ instruments: { GOLD: { enabled: true, sessions: ["MOON"] } } })).status).toBe(400);

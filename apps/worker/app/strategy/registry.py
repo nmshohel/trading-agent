@@ -30,8 +30,6 @@ _SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
         "freshBreak": "fresh_break",
         "m15Trend": "m15_trend",
         "m15AdxMin": "m15_adx_min",
-        "sessions": "sessions",
-        "symbols": "symbols",
     },
 }
 
