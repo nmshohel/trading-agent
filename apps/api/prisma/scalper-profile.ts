@@ -29,6 +29,9 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
       sessions: ["LONDON_NY_OVERLAP"],
       freshBreak: true,
       m15Trend: "strict",
+      // Sideways filter (owner, 2026-12-25): no entry while M15 ADX(14) < 15.
+      // 100-day replay: 53 trades, +12.22R, max DD 6.3R (66 trades, +11.29R, 7.24R without).
+      m15AdxMin: 15,
       stopBufferAtr: 1.0,
       minStopAtr: 1.5,
       maxSpreadToRisk: 0.25,

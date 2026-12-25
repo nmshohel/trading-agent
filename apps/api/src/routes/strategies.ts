@@ -13,6 +13,8 @@ export const UpdateStrategySchema = z
         atrPeriod: z.number().int().min(5).max(30).optional(),
         slAtrBufferMultiplier: z.number().min(0.1).max(3.0).optional(),
         targetRewardRisk: z.number().min(1.5).max(5.0).optional(),
+        // Ema-20-Low-High sideways filter: no entry while M15 ADX(14) is below it; 0 = off
+        m15AdxMin: z.number().min(0).max(50).optional(),
       })
       .strict()
       .optional(),

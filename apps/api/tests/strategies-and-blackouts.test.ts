@@ -162,6 +162,29 @@ describe("Phase 3 API: strategies & blackout windows CRUD", () => {
     expect(audits).toContain("STRATEGY_UPDATED");
   });
 
+  it("switches the ADX sideways filter on and off, keeping other parameters", async () => {
+    const app = buildApp();
+    const patch = (parameters: Record<string, unknown>) =>
+      request(app)
+        .patch("/api/v1/strategies/strat_1")
+        .set("Cookie", [`ta_session=${sessionToken}`])
+        .set("x-csrf-token", csrfToken)
+        .send({ parameters });
+
+    const on = await patch({ m15AdxMin: 15 });
+    expect(on.status).toBe(200);
+    expect(on.body.strategy.parameters.m15AdxMin).toBe(15);
+    const before = { ...on.body.strategy.parameters, m15AdxMin: undefined };
+
+    const off = await patch({ m15AdxMin: 0 });
+    expect(off.status).toBe(200);
+    expect(off.body.strategy.parameters.m15AdxMin).toBe(0);
+    expect({ ...off.body.strategy.parameters, m15AdxMin: undefined }).toEqual(before);
+
+    expect((await patch({ m15AdxMin: -1 })).status).toBe(400);
+    expect((await patch({ m15AdxMin: 51 })).status).toBe(400);
+  });
+
   it("creates, validates, lists, and deletes blackout windows", async () => {
     const app = buildApp();
 

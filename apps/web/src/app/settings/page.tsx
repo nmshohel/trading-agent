@@ -67,6 +67,16 @@ interface StrategyItem {
   version: string;
   timeframe: string;
   isActive: boolean;
+  parameters?: Record<string, unknown>;
+}
+
+// Strategies that read the M15 ADX sideways filter (`m15AdxMin`, 0 = off)
+const ADX_FILTER_STRATEGIES = new Set(["Ema-20-Low-High"]);
+const DEFAULT_ADX_MIN = 15;
+
+function adxMinOf(st: StrategyItem): number {
+  const raw = Number(st.parameters?.m15AdxMin ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 interface BlackoutItem {
@@ -87,6 +97,7 @@ export default function SettingsPage() {
   const [boEnd, setBoEnd] = useState("");
   const [riskPatch, setRiskPatch] = useState<Partial<TradingSettings>>({});
   const [instDraft, setInstDraft] = useState<InstrumentControls | null>(null);
+  const [adxDraft, setAdxDraft] = useState<Record<string, string>>({});
 
   const settingsQuery = useQuery<{ settings: TradingSettings | null }>({
     queryKey: ["settings"],
@@ -207,6 +218,44 @@ export default function SettingsPage() {
       body: JSON.stringify({ isActive: !s.isActive }),
     });
     void queryClient.invalidateQueries({ queryKey: ["strategies"] });
+  };
+
+  const saveAdxFilter = async (
+    s: StrategyItem,
+    value: number,
+    csrfToken: string | null,
+  ) => {
+    if (!csrfToken) return;
+    if (!Number.isFinite(value) || value < 0 || value > 50) {
+      setMsg("ADX level must be between 1 and 50 (0 switches the filter off).");
+      return;
+    }
+    setMsg(null);
+    const res = await fetch(`/api/v1/strategies/${s.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "x-csrf-token": csrfToken,
+      },
+      credentials: "include",
+      body: JSON.stringify({ parameters: { m15AdxMin: value } }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setMsg(data.error ?? "Failed to update the ADX filter");
+    } else {
+      setMsg(
+        value > 0
+          ? `${s.name}: sideways filter ON (no entry while M15 ADX < ${value}).`
+          : `${s.name}: sideways filter OFF.`,
+      );
+      setAdxDraft((d) => {
+        const next = { ...d };
+        delete next[s.id];
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: ["strategies"] });
+    }
   };
 
   const addBlackout = async (csrfToken: string | null) => {
@@ -648,31 +697,90 @@ export default function SettingsPage() {
             <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
               <h2 className="text-sm font-semibold">Strategies</h2>
               <div className="space-y-2">
-                {(strategiesQuery.data?.strategies ?? []).map((st) => (
-                  <div
-                    key={st.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs"
-                  >
-                    <div>
-                      <span className="font-semibold">
-                        {st.name} v{st.version}
-                      </span>{" "}
-                      <span className="text-slate-400">({st.timeframe})</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!csrfToken}
-                      onClick={() => void toggleStrategy(st, csrfToken)}
-                      className={`rounded px-3 py-1 font-semibold ${
-                        st.isActive
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-slate-800 text-slate-400"
-                      }`}
+                {(strategiesQuery.data?.strategies ?? []).map((st) => {
+                  const adxMin = adxMinOf(st);
+                  const adxOn = adxMin > 0;
+                  const adxText = adxDraft[st.id] ?? String(adxOn ? adxMin : DEFAULT_ADX_MIN);
+                  const adxValue = Number(adxText);
+                  return (
+                    <div
+                      key={st.id}
+                      className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs space-y-2"
                     >
-                      {st.isActive ? "Active" : "Disabled"}
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="font-semibold">
+                            {st.name} v{st.version}
+                          </span>{" "}
+                          <span className="text-slate-400">({st.timeframe})</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!csrfToken}
+                          onClick={() => void toggleStrategy(st, csrfToken)}
+                          className={`rounded px-3 py-1 font-semibold ${
+                            st.isActive
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-slate-800 text-slate-400"
+                          }`}
+                        >
+                          {st.isActive ? "Active" : "Disabled"}
+                        </button>
+                      </div>
+                      {ADX_FILTER_STRATEGIES.has(st.name) && (
+                        <div className="flex flex-wrap items-center gap-3 border-t border-slate-800 pt-2">
+                          <span className="text-slate-300">
+                            Sideways filter (M15 ADX)
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!csrfToken}
+                            onClick={() =>
+                              void saveAdxFilter(
+                                st,
+                                adxOn ? 0 : adxValue > 0 ? adxValue : DEFAULT_ADX_MIN,
+                                csrfToken,
+                              )
+                            }
+                            className={`w-16 rounded px-3 py-1 font-semibold ${
+                              adxOn
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {adxOn ? "ON" : "OFF"}
+                          </button>
+                          <label className="inline-flex items-center gap-1.5 text-slate-400">
+                            No entry while ADX &lt;
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              value={adxText}
+                              onChange={(e) =>
+                                setAdxDraft((d) => ({ ...d, [st.id]: e.target.value }))
+                              }
+                              className="w-16 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+                            />
+                          </label>
+                          {adxOn && adxDraft[st.id] !== undefined && adxValue !== adxMin && (
+                            <button
+                              type="button"
+                              disabled={!csrfToken || !(adxValue > 0)}
+                              onClick={() => void saveAdxFilter(st, adxValue, csrfToken)}
+                              className="rounded-md bg-amber-500 px-3 py-1 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
+                            >
+                              Save level
+                            </button>
+                          )}
+                          <span className="text-slate-500">
+                            Backtest: 15 worked best; 20+ cut good breakouts.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
