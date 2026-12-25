@@ -16,7 +16,25 @@ interface ClosedPosition {
   swap: string;
   accountCurrency?: string;
   usdEquivalent: { profit: string };
+  openedAt: string;
   closedAt: string | null;
+}
+
+/** "2026-12-25 13:05:00" (UTC) from an ISO timestamp. */
+function utcTime(iso: string | null): string {
+  return iso ? iso.slice(0, 19).replace("T", " ") : "—";
+}
+
+/** How long the trade was open, e.g. "2h 15m" or "45m". */
+function heldFor(openedAt: string, closedAt: string | null): string {
+  if (!closedAt) return "—";
+  const minutes = Math.round((Date.parse(closedAt) - Date.parse(openedAt)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 0) return "—";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const mins = minutes % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
 }
 
 interface OrderItem {
@@ -79,6 +97,9 @@ export default function TradeHistoryPage() {
                   <th className="px-4 py-2.5">Ticket</th>
                   <th className="px-4 py-2.5">Side</th>
                   <th className="px-4 py-2.5">Vol</th>
+                  <th className="px-4 py-2.5">Entry (UTC)</th>
+                  <th className="px-4 py-2.5">Exit (UTC)</th>
+                  <th className="px-4 py-2.5">Held</th>
                   <th className="px-4 py-2.5">Open / Close</th>
                   <th className="px-4 py-2.5">Comm / Swap</th>
                   <th className="px-4 py-2.5">Profit</th>
@@ -90,6 +111,15 @@ export default function TradeHistoryPage() {
                     <td className="px-4 py-2.5">#{p.brokerPositionId}</td>
                     <td className="px-4 py-2.5">{p.side}</td>
                     <td className="px-4 py-2.5">{p.volume}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {utcTime(p.openedAt)}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {utcTime(p.closedAt)}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {heldFor(p.openedAt, p.closedAt)}
+                    </td>
                     <td className="px-4 py-2.5">
                       {p.openPrice} → {p.closePrice ?? "—"}
                     </td>
@@ -111,7 +141,7 @@ export default function TradeHistoryPage() {
                 {(closedQuery.data?.positions ?? []).length === 0 && (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={9}
                       className="px-4 py-6 text-center text-slate-500"
                     >
                       No closed trades yet.
