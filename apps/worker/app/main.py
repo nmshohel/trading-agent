@@ -59,6 +59,11 @@ from app.strategy.ema_20_low_high import EMA_HISTORY_BARS
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
 
 logger = get_logger("trading_worker.main")
+# A close of any of these candles triggers a scan
+SCAN_TIMEFRAMES: dict[SupportedTimeframe, timedelta] = {
+    "M3": timedelta(minutes=3),
+    "M5": timedelta(minutes=5),
+}
 SYNC_TIMEFRAMES: tuple[SupportedTimeframe, ...] = ("M3", "M5", "M15", "H1")
 
 
@@ -90,7 +95,7 @@ def sync_market_data(
     initial_candle_count: int = 10,
     on_progress: Callable[[], None] | None = None,
 ) -> datetime | None:
-    """Sync live quote & newly closed candles; returns newest closed M3 (entry TF) candle_time."""
+    """Sync live quote & newly closed candles; returns the newest M3/M5 close time."""
     quote = fetch_live_tick(client, symbol, offset_seconds)
     if quote is None:
         return None
@@ -127,7 +132,8 @@ def sync_market_data(
             if on_progress is not None:
                 on_progress()
 
-    return latest.get("M3") or latest.get("M5") or latest.get("M15")
+    closes = [latest[tf] + length for tf, length in SCAN_TIMEFRAMES.items() if tf in latest]
+    return max(closes, default=None)
 
 
 def _build_strategy_from_row(
@@ -169,7 +175,7 @@ def run_multi_symbol_scan(
     notifier: TelegramNotifier | None = None,
     exit_tracker: IndicatorExitTracker | None = None,
 ) -> int:
-    """Scan `symbols` on their newest closed M3 candle (M15 bias, M5 setup, M3 entry).
+    """Scan `symbols` on their newest closed candles (runs on every M3 and M5 close).
 
     Returns the number of proposals created in this cycle.
     """
@@ -379,7 +385,7 @@ def run_multi_symbol_scan(
                 break  # one proposal per symbol per cycle
 
     logger.info(
-        "Multi-symbol M3 scan completed",
+        "Multi-symbol scan completed",
         extra={
             "extra_data": {
                 "symbols": symbols,
@@ -403,7 +409,7 @@ def sync_all_symbols(
     initial_candle_count: int = 10,
     on_progress: Callable[[], None] | None = None,
 ) -> dict[str, datetime]:
-    """Sync quotes & closed candles for every traded symbol; newest M3 time per symbol."""
+    """Sync quotes & closed candles for every traded symbol; newest M3/M5 close per symbol."""
     latest: dict[str, datetime] = {}
     for symbol in symbols:
         throttler = throttlers.setdefault(symbol, QuoteThrottler(min_interval_seconds=1.0))
@@ -460,7 +466,7 @@ def run_once(
     account = verify_account(client, config, require_trade_allowed=False)
     symbol_specs = verify_symbol(client, config.mt5_symbol)
     symbols = verify_tradable_symbols(client, config)
-    offset_seconds = detect_live_server_offset(client, symbol_specs.symbol)
+    offset_seconds = detect_live_server_offset(client, *symbols)
 
     sync_and_heartbeat(
         api=api,
@@ -559,6 +565,31 @@ def run_once(
         latest_by_symbol,
         symbols,
     )
+
+
+def reset_candle_marks_on_offset_change(
+    old_offset: int,
+    new_offset: int,
+    *,
+    last_scanned: dict[str, datetime],
+    exit_checked: dict[int, datetime],
+    tracker: CandleSyncTracker,
+) -> bool:
+    """Forget candle times recorded under another server offset.
+
+    They are shifted against the new ones; a mark left in the future would stop
+    scans, exits and candle sync until real time caught up with it.
+    """
+    if old_offset == new_offset:
+        return False
+    last_scanned.clear()
+    exit_checked.clear()
+    tracker.clear()
+    logger.warning(
+        "Broker server time offset changed",
+        extra={"extra_data": {"oldSeconds": old_offset, "newSeconds": new_offset}},
+    )
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -662,8 +693,16 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 latest_by_symbol: dict[str, datetime] = {}
                 if now - last_full_sync >= 10.0:
+                    previous_offset = offset_seconds
                     broker_account_id, offset_seconds, latest_by_symbol, symbols = run_once(
                         config, client, api, pubsub, throttlers, tracker
+                    )
+                    reset_candle_marks_on_offset_change(
+                        previous_offset,
+                        offset_seconds,
+                        last_scanned=last_scanned,
+                        exit_checked=exit_checked,
+                        tracker=tracker,
                     )
                     run_proposal_expiry(api)
                     last_full_sync = time.monotonic()
@@ -709,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
                             extra={"extra_data": {"error": str(exc)}},
                         )
 
-                # Scan each symbol once per newly closed M3 candle
+                # Scan each symbol once per newly closed M3 or M5 candle
                 due = [
                     sym
                     for sym, t in latest_by_symbol.items()

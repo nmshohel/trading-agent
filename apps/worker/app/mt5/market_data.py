@@ -96,12 +96,14 @@ def mt5_epoch_to_utc(mt5_epoch: int, server_offset_seconds: int) -> datetime:
     return datetime.fromtimestamp(utc_epoch, tz=UTC)
 
 
-def detect_live_server_offset(client: MT5Client, symbol: str) -> int:
-    """Read a live tick for `symbol` and infer the broker server UTC offset."""
-    tick = client.symbol_info_tick(symbol)
-    if tick is None:
-        return 0
-    tick_time = int(getattr(tick, "time", 0))
+def detect_live_server_offset(client: MT5Client, *symbols: str) -> int:
+    """Infer the broker server UTC offset from the freshest tick among `symbols`.
+
+    Pass every traded symbol: the last tick of a closed market (Gold on a holiday)
+    is hours old and would look like a timezone offset that keeps growing.
+    """
+    ticks = [client.symbol_info_tick(symbol) for symbol in symbols]
+    tick_time = max((int(getattr(t, "time", 0)) for t in ticks if t is not None), default=0)
     if tick_time <= 0:
         return 0
     return detect_server_time_offset_seconds(tick_time)

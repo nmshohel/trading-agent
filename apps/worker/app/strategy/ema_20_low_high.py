@@ -127,7 +127,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         if len(bars) < self.ema_period * 3:
             return None
         last = bars[-1]
-        # Act only on the M5 candle that just closed (the scan runs on M3 closes)
+        # Act only on the M5 candle that just closed (the scan runs on M3 and M5 closes)
         age = (utc(ctx.now_utc) - utc(last.candle_time)).total_seconds() - M5_SECONDS
         if age < 0 or age > self.max_signal_age_seconds:
             return None

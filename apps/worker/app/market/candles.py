@@ -56,6 +56,9 @@ class CandleSyncTracker:
     def __init__(self) -> None:
         self._last_synced: dict[tuple[str, str], datetime] = {}
 
+    def clear(self) -> None:
+        self._last_synced.clear()
+
     def filter_unsynced(self, bars: list[CandleBar]) -> list[CandleBar]:
         if not bars:
             return []

@@ -17,7 +17,7 @@ Never commit `.env` or MT5 passwords. Store broker credentials in Windows Creden
 ## Strategy: `Ema-20-Low-High` (M5)
 
 The only strategy (`app/strategy/ema_20_low_high.py`, registered in
-`app/strategy/registry.py`). The worker scans every closed M3 candle and acts on the M5
+`app/strategy/registry.py`). The worker scans on every M3 and M5 candle close and acts on the M5
 candle that just closed:
 
 | Step | Timeframe | Rule |

@@ -250,7 +250,9 @@ def execute_approved_proposal(
             return _fail_execution(f"MT5 pre-trade verification failed: {exc}")
 
         # Step 6: Refresh live tick & open positions
-        offset_seconds = detect_live_server_offset(client, symbol_specs.symbol)
+        offset_seconds = detect_live_server_offset(
+            client, symbol_specs.symbol, *config.symbol_list
+        )
         quote = fetch_live_tick(client, symbol_specs.symbol, offset_seconds)
         if quote is None:
             return _fail_execution("Unable to fetch fresh MT5 tick before execution")
@@ -558,7 +560,9 @@ def execute_manual_close(
         )
         volume = Decimal(str(getattr(mt5_pos, "volume", 0)))
 
-        offset_seconds = detect_live_server_offset(client, symbol_specs.symbol)
+        offset_seconds = detect_live_server_offset(
+            client, symbol_specs.symbol, *config.symbol_list
+        )
         quote = fetch_live_tick(client, symbol_specs.symbol, offset_seconds)
         if quote is None:
             return ExecutionOutcome(
