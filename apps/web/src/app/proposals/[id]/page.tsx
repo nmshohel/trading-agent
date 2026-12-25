@@ -158,7 +158,7 @@ export default function ProposalDetailPage() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-400">
-                      Strategy: {p.strategyName ?? "xauusd_v1"} · Account:{" "}
+                      Strategy: {p.strategyName ?? "—"} · Account:{" "}
                       {accountMode} / {accountType}
                     </p>
                   </div>

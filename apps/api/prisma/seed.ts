@@ -55,68 +55,6 @@ async function main() {
     });
   }
 
-  await prisma.strategy.upsert({
-    where: {
-      name_version: {
-        name: "xauusd_v1",
-        version: "1.0.0",
-      },
-    },
-    update: {},
-    create: {
-      name: "xauusd_v1",
-      version: "1.0.0",
-      timeframe: "M15",
-      isActive: true,
-      parameters: {
-        higherTimeframe: "H1",
-        setupTimeframe: "M15",
-        confirmTimeframe: "M5",
-        emaFast: 20,
-        emaMid: 50,
-        emaSlow: 200,
-        rsiPeriod: 14,
-        atrPeriod: 14,
-        slAtrBufferMultiplier: 0.5,
-        targetRewardRisk: 2.0,
-      },
-    },
-  });
-
-  await prisma.strategy.upsert({
-    where: {
-      name_version: {
-        name: "xauusd_ew_v1",
-        version: "1.0.0",
-      },
-    },
-    update: {},
-    create: {
-      name: "xauusd_ew_v1",
-      version: "2.1.0",
-      timeframe: "M5",
-      isActive: true,
-      parameters: {
-        higherTimeframe: "H1",
-        countingTimeframe: "M15",
-        lowerTimeframe: "M5",
-        setupTimeframe: "M5",
-        emaFast: 21,
-        emaSlow: 144,
-        rsiPeriod: 14,
-        atrPeriod: 14,
-        zigzagAtrMult: 1.5,
-        slAtrBufferMultiplier: 0.75,
-        targetRewardRisk: 2.0,
-        minSmcConfluence: 2,
-        minAnchorDivergences: 2,
-        enableWave3: true,
-        enableWave5: true,
-        enableAbc: true,
-      },
-    },
-  });
-
   for (const def of MULTI_SYMBOL_STRATEGIES) {
     await prisma.strategy.upsert({
       where: { name_version: { name: def.name, version: "1.0.0" } },

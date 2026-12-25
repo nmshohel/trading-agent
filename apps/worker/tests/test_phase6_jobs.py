@@ -18,9 +18,42 @@ from app.mt5.account import VerifiedAccount
 from app.mt5.client import MT5Client
 from app.mt5.market_data import LiveQuote
 from app.mt5.symbols import VerifiedSymbolSpecs
-from app.strategy.xauusd_v1 import XauusdV1Strategy
+from app.strategy.base import BaseStrategy
+from app.strategy.signal import SetupCandidate, StrategyContext, build_dedup_key
 from tests.test_phase3_strategy_backtest import _build_setup_bars
 from tests.test_risk import FakeMT5Risk
+
+
+class FixedBuyStrategy(BaseStrategy):
+    """Always proposes a 2R BUY at the ask: the job under test, not a strategy."""
+
+    strategy_id = "strat_fixed"
+    name = "fixed_buy"
+    version = "1.0.0"
+
+    def evaluate(self, ctx: StrategyContext) -> SetupCandidate | None:
+        entry = ctx.current_ask
+        candle = ctx.m15_bars[-1].candle_time
+        return SetupCandidate(
+            strategy_id=self.strategy_id,
+            strategy_name=self.name,
+            strategy_version=self.version,
+            symbol=ctx.symbol,
+            timeframe="M15",
+            direction="BUY",
+            candle_time=candle,
+            entry_reference=entry,
+            stop_loss=entry - Decimal("5.00"),
+            take_profit=entry + Decimal("10.00"),
+            reward_risk=Decimal("2.00"),
+            dedup_key=build_dedup_key(
+                strategy_id=self.strategy_id, symbol=ctx.symbol, timeframe="M15",
+                candle_time=candle, direction="BUY",
+            ),
+            deterministic_reasons=["fixture setup"],
+            invalidation_rules=["SL"],
+            indicators={},
+        )
 
 
 def test_market_scan_submits_proposal_end_to_end() -> None:
@@ -109,7 +142,7 @@ def test_market_scan_submits_proposal_end_to_end() -> None:
         res = run_market_scan(
             client=client,
             api=api,
-            strategy=XauusdV1Strategy(),
+            strategy=FixedBuyStrategy(),
             ai_analyzer=ai,
             account=account,
             broker_account_id="acc_1",

@@ -30,6 +30,7 @@ from app.market.features import parse_blackouts
 from app.market.instruments import (
     effective_deviation_points,
     effective_max_spread,
+    instrument_controls,
     resolve_instrument_profile,
 )
 from app.monitoring.health import build_heartbeat_payload, sync_and_heartbeat
@@ -54,14 +55,11 @@ from app.queue.pubsub import SseEventPublisher
 from app.queue.streams import TradingCommandStream
 from app.risk.exposure import OpenExposure, bot_exposures, correlated_blocked_directions
 from app.strategy.base import BaseStrategy
-from app.strategy.ema_21_144 import EMA_HISTORY_BARS
+from app.strategy.ema_20_low_high import EMA_HISTORY_BARS
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
-from app.strategy.xauusd_ew_v1 import XauusdElliottWaveV1Strategy
-from app.strategy.xauusd_v1 import XauusdV1Strategy
 
 logger = get_logger("trading_worker.main")
 SYNC_TIMEFRAMES: tuple[SupportedTimeframe, ...] = ("M3", "M5", "M15", "H1")
-LEGACY_GOLD_STRATEGIES = ("xauusd_ew_v1", "xauusd_v1")
 
 
 def _sanitized_openai_key(raw_key: str) -> str:
@@ -145,53 +143,17 @@ def _build_strategy_from_row(
             parameters=params,
             price_digits=price_digits,
         )
-    if name == "xauusd_ew_v1":
-        return XauusdElliottWaveV1Strategy(
-            strategy_id=str(row["id"]),
-            version=str(row.get("version", "2.0.0")),
-            ema_fast=int(params.get("emaFast", 21)),
-            ema_slow=int(params.get("emaSlow", 144)),
-            rsi_period=int(params.get("rsiPeriod", 14)),
-            atr_period=int(params.get("atrPeriod", 14)),
-            zigzag_atr_mult=float(params.get("zigzagAtrMult", 1.5)),
-            sl_atr_buffer_multiplier=float(params.get("slAtrBufferMultiplier", 0.75)),
-            target_reward_risk=float(params.get("targetRewardRisk", 2.0)),
-            min_smc_confluence=int(params.get("minSmcConfluence", 2)),
-            min_anchor_divergences=int(params.get("minAnchorDivergences", 2)),
-            enable_wave_3=bool(params.get("enableWave3", True)),
-            enable_wave_5=bool(params.get("enableWave5", True)),
-            enable_abc=bool(params.get("enableAbc", True)),
-            price_digits=price_digits,
-        )
-    if name == "xauusd_v1":
-        return XauusdV1Strategy(
-            strategy_id=str(row["id"]),
-            version=str(row.get("version", "1.0.0")),
-            ema_fast=int(params.get("emaFast", 20)),
-            ema_mid=int(params.get("emaMid", 50)),
-            ema_slow=int(params.get("emaSlow", 200)),
-            rsi_period=int(params.get("rsiPeriod", 14)),
-            atr_period=int(params.get("atrPeriod", 14)),
-            sl_atr_buffer_multiplier=float(params.get("slAtrBufferMultiplier", 0.5)),
-            target_reward_risk=float(params.get("targetRewardRisk", 2.0)),
-            price_digits=price_digits,
-        )
     return None
 
 
 def _select_strategy_rows(strategies: list[dict[str, Any]], symbol: str) -> list[dict[str, Any]]:
-    """Active multi-symbol strategies (registry priority order) run on every symbol;
-    legacy XAUUSD strategies run on Gold only when none of them is active."""
-    active = [s for s in strategies if s.get("isActive")]
-    multi = [s for s in active if s.get("name") in MULTI_SYMBOL_STRATEGIES]
-    if multi:
-        multi.sort(key=lambda s: MULTI_SYMBOL_STRATEGIES.index(str(s.get("name"))))
-        return multi
-    if resolve_instrument_profile(symbol).asset_class != "GOLD":
-        return []
-    legacy = [s for s in active if s.get("name") in LEGACY_GOLD_STRATEGIES]
-    legacy.sort(key=lambda s: 0 if s.get("name") == "xauusd_ew_v1" else 1)
-    return legacy
+    """Active registry strategies, in registry priority order (each one limits its own
+    symbols)."""
+    active = [
+        s for s in strategies if s.get("isActive") and s.get("name") in MULTI_SYMBOL_STRATEGIES
+    ]
+    active.sort(key=lambda s: MULTI_SYMBOL_STRATEGIES.index(str(s.get("name"))))
+    return active
 
 
 def run_multi_symbol_scan(
@@ -269,6 +231,10 @@ def run_multi_symbol_scan(
         if not rows:
             continue
         profile = resolve_instrument_profile(symbol)
+        # Owner settings: trading on/off and allowed sessions per instrument
+        trading_enabled, allowed_sessions = instrument_controls(profile, session_cfg)
+        if not trading_enabled:
+            continue
         try:
             symbol_specs = verify_symbol(client, symbol)
         except SymbolVerificationError as exc:
@@ -343,7 +309,7 @@ def run_multi_symbol_scan(
                     symbol_open_positions_count=symbol_open,
                     symbol_daily_trades_count=by_symbol.get(symbol, 0),
                     max_trades_per_symbol=config.max_trades_per_symbol_per_day,
-                    allowed_sessions=list(profile.allowed_sessions),
+                    allowed_sessions=list(allowed_sessions),
                     enforce_rollover=profile.enforce_rollover,
                     weekend_closed=profile.weekend_closed,
                     rollover_start_utc=rollover_start,

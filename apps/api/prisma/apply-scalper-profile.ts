@@ -3,9 +3,8 @@
  *
  *   pnpm db:scalper
  *
- * - Upserts every strategy in MULTI_SYMBOL_STRATEGIES; only those marked isActive in
- *   scalper-profile.ts (currently Ema-20-Low-High only) are switched on. The worker then
- *   ignores the legacy XAUUSD strategies. Toggle any of them from the Settings page.
+ * - Upserts the strategies in MULTI_SYMBOL_STRATEGIES (scalper-profile.ts: Ema-20-Low-High
+ *   only), switched on as marked there. Toggle it from the Settings page.
  * - Applies 0.50% risk, 10 trades/day, 3 positions (1 per symbol), 10% daily / 20% weekly limits
  * - Enables DEMO auto-execute ONLY when no account is LIVE or LIVE-unlocked
  */

@@ -14,6 +14,29 @@ const DecimalStringSchema = (min: number, max: number) =>
       `Must be between ${min} and ${max}`,
     );
 
+/** Instruments the owner can switch on/off, keyed like the worker's asset classes. */
+export const INSTRUMENT_KEYS = ["GOLD", "SILVER", "CRYPTO"] as const;
+/** Sessions (UTC hours as the worker defines them); ALL = around the clock. */
+export const TRADING_SESSIONS = ["ASIAN", "LONDON", "NEW_YORK", "ALL"] as const;
+
+const InstrumentControlSchema = z
+  .object({
+    enabled: z.boolean(),
+    sessions: z
+      .array(z.enum(TRADING_SESSIONS))
+      .min(1, "Pick at least one session (or switch the instrument off)")
+      .transform((list) => TRADING_SESSIONS.filter((name) => list.includes(name))),
+  })
+  .strict();
+
+export const InstrumentControlsSchema = z
+  .object({
+    GOLD: InstrumentControlSchema.optional(),
+    SILVER: InstrumentControlSchema.optional(),
+    CRYPTO: InstrumentControlSchema.optional(),
+  })
+  .strict();
+
 export const UpdateTradingSettingsSchema = z
   .object({
     symbol: z.string().trim().min(3).max(20).optional(),
@@ -33,6 +56,8 @@ export const UpdateTradingSettingsSchema = z
     aiFallbackMode: z.enum(["DETERMINISTIC_ONLY", "SKIP"]).optional(),
     demoAutoExecute: z.boolean().optional(),
     sessionWindows: z.record(z.unknown()).optional(),
+    // Per instrument: trade it or not, and in which sessions (stored in sessionWindows)
+    instruments: InstrumentControlsSchema.optional(),
   })
   .strict()
   .refine((obj) => Object.keys(obj).length > 0, {
@@ -135,7 +160,22 @@ export function createSettingsRouter(opts: {
           }
         }
 
-        const updated = await opts.repo.updateSettings(existing.id, patch);
+        // `instruments` lives in the sessionWindows JSON: merge it, keep the other keys
+        const { instruments, ...repoPatch } = patch;
+        if (instruments !== undefined) {
+          const windows: Record<string, unknown> = {
+            ...existing.sessionWindows,
+            ...(repoPatch.sessionWindows ?? {}),
+          };
+          const current = windows.instruments;
+          windows.instruments = {
+            ...(current && typeof current === "object" ? current : {}),
+            ...instruments,
+          };
+          repoPatch.sessionWindows = windows;
+        }
+
+        const updated = await opts.repo.updateSettings(existing.id, repoPatch);
 
         await opts.repo.writeAuditLog({
           actorId: req.authUser?.id,

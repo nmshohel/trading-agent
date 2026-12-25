@@ -20,6 +20,45 @@ interface TradingSettings {
   postRejectionCooldownMinutes: number;
   aiFallbackMode: "DETERMINISTIC_ONLY" | "SKIP";
   demoAutoExecute?: boolean;
+  sessionWindows?: Record<string, unknown>;
+}
+
+type InstrumentKey = "GOLD" | "SILVER" | "CRYPTO";
+type SessionKey = "ASIAN" | "LONDON" | "NEW_YORK" | "ALL";
+interface InstrumentControl {
+  enabled: boolean;
+  sessions: SessionKey[];
+}
+type InstrumentControls = Record<InstrumentKey, InstrumentControl>;
+
+const INSTRUMENTS: { key: InstrumentKey; label: string }[] = [
+  { key: "GOLD", label: "Gold (XAUUSD)" },
+  { key: "SILVER", label: "Silver (XAGUSD)" },
+  { key: "CRYPTO", label: "Bitcoin (BTCUSD)" },
+];
+const SESSIONS: { key: SessionKey; label: string }[] = [
+  { key: "ASIAN", label: "Asian 00–08" },
+  { key: "LONDON", label: "London 07–16" },
+  { key: "NEW_YORK", label: "New York 12–21" },
+  { key: "ALL", label: "24 hours" },
+];
+// The worker's built-in defaults, used until the owner saves their own choice
+const DEFAULT_CONTROLS: InstrumentControls = {
+  GOLD: { enabled: true, sessions: ["LONDON", "NEW_YORK"] },
+  SILVER: { enabled: true, sessions: ["LONDON", "NEW_YORK"] },
+  CRYPTO: { enabled: true, sessions: ["ALL"] },
+};
+
+function controlsFromSettings(s: TradingSettings): InstrumentControls {
+  const saved = (s.sessionWindows?.instruments ?? {}) as Partial<InstrumentControls>;
+  const out = { ...DEFAULT_CONTROLS };
+  for (const { key } of INSTRUMENTS) {
+    const entry = saved[key];
+    if (entry && typeof entry.enabled === "boolean" && Array.isArray(entry.sessions)) {
+      out[key] = { enabled: entry.enabled, sessions: entry.sessions };
+    }
+  }
+  return out;
 }
 
 interface StrategyItem {
@@ -47,6 +86,7 @@ export default function SettingsPage() {
   const [boStart, setBoStart] = useState("");
   const [boEnd, setBoEnd] = useState("");
   const [riskPatch, setRiskPatch] = useState<Partial<TradingSettings>>({});
+  const [instDraft, setInstDraft] = useState<InstrumentControls | null>(null);
 
   const settingsQuery = useQuery<{ settings: TradingSettings | null }>({
     queryKey: ["settings"],
@@ -98,6 +138,35 @@ export default function SettingsPage() {
     } else {
       setMsg("Trading settings saved & audited.");
       setRiskPatch({});
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    }
+  };
+
+  const saveInstruments = async (csrfToken: string | null) => {
+    if (!csrfToken || !instDraft) return;
+    const empty = INSTRUMENTS.find(
+      ({ key }) => instDraft[key].sessions.length === 0,
+    );
+    if (empty) {
+      setMsg(`${empty.label}: pick at least one session (or switch it OFF).`);
+      return;
+    }
+    setMsg(null);
+    const res = await fetch("/api/v1/settings/trading", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "x-csrf-token": csrfToken,
+      },
+      credentials: "include",
+      body: JSON.stringify({ instruments: instDraft }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      setMsg(data.error ?? "Failed to save instruments & sessions");
+    } else {
+      setMsg("Instruments & sessions saved & audited.");
+      setInstDraft(null);
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
     }
   };
@@ -462,6 +531,92 @@ export default function SettingsPage() {
                 </button>
               </section>
             )}
+
+            {s && (() => {
+              const controls = instDraft ?? controlsFromSettings(s);
+              const update = (key: InstrumentKey, next: InstrumentControl) =>
+                setInstDraft({ ...controls, [key]: next });
+              const toggleSession = (key: InstrumentKey, session: SessionKey) => {
+                const current = controls[key];
+                const has = current.sessions.includes(session);
+                let sessions: SessionKey[];
+                if (session === "ALL") {
+                  sessions = has ? [] : ["ALL"];
+                } else {
+                  const named = current.sessions.filter((x) => x !== "ALL");
+                  sessions = has
+                    ? named.filter((x) => x !== session)
+                    : [...named, session];
+                }
+                update(key, { ...current, sessions });
+              };
+              return (
+                <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+                  <div className="space-y-1">
+                    <h2 className="text-sm font-semibold">
+                      Instruments &amp; Sessions (UTC)
+                    </h2>
+                    <p className="text-xs text-slate-400 max-w-3xl">
+                      Choose which instruments the bot opens new trades on, and in
+                      which sessions. Switching one OFF stops new entries only:
+                      open positions keep their SL / TP and exits. A strategy&apos;s
+                      own time filter still applies (Ema-20-Low-High trades Gold
+                      12–16 only).
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    {INSTRUMENTS.map(({ key, label }) => {
+                      const c = controls[key];
+                      return (
+                        <div
+                          key={key}
+                          className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs"
+                        >
+                          <span className="w-36 font-semibold">{label}</span>
+                          <button
+                            type="button"
+                            onClick={() => update(key, { ...c, enabled: !c.enabled })}
+                            className={`w-16 rounded px-3 py-1 font-semibold ${
+                              c.enabled
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {c.enabled ? "ON" : "OFF"}
+                          </button>
+                          <div
+                            className={`flex flex-wrap gap-3 ${c.enabled ? "" : "opacity-40"}`}
+                          >
+                            {SESSIONS.map(({ key: sk, label: sl }) => (
+                              <label
+                                key={sk}
+                                className="inline-flex items-center gap-1.5"
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!c.enabled}
+                                  checked={c.sessions.includes(sk)}
+                                  onChange={() => toggleSession(key, sk)}
+                                />
+                                <span className="text-slate-300">{sl}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!csrfToken || !instDraft}
+                    onClick={() => void saveInstruments(csrfToken)}
+                    className="rounded-md bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
+                  >
+                    Save Instruments &amp; Sessions
+                  </button>
+                </section>
+              );
+            })()}
 
             <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
               <h2 className="text-sm font-semibold">

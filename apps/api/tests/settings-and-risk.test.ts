@@ -238,4 +238,41 @@ describe("Phase 4 API: trading settings bounds & weekly loss limit manual reset"
     expect(enableOnLive.status).toBe(403);
     expect(enableOnLive.body.error).toMatch(/LIVE/i);
   });
+
+  it("stores per-instrument on/off and sessions inside sessionWindows", async () => {
+    const app = buildApp();
+    settings.sessionWindows = { rolloverStartUtc: "21:00", rolloverEndUtc: "22:00" };
+    const patch = (body: Record<string, unknown>) =>
+      request(app)
+        .patch("/api/v1/settings/trading")
+        .set("Cookie", [`ta_session=${sessionToken}`])
+        .set("x-csrf-token", csrfToken)
+        .send(body);
+
+    const gold = await patch({
+      instruments: { GOLD: { enabled: true, sessions: ["NEW_YORK", "ASIAN"] } },
+    });
+    expect(gold.status).toBe(200);
+    expect(gold.body.settings.sessionWindows).toEqual({
+      rolloverStartUtc: "21:00",
+      rolloverEndUtc: "22:00",
+      instruments: { GOLD: { enabled: true, sessions: ["ASIAN", "NEW_YORK"] } },
+    });
+
+    // A later patch for BTC keeps the Gold entry
+    const btc = await patch({
+      instruments: { CRYPTO: { enabled: false, sessions: ["ALL"] } },
+    });
+    expect(btc.status).toBe(200);
+    expect(btc.body.settings.sessionWindows.instruments).toEqual({
+      GOLD: { enabled: true, sessions: ["ASIAN", "NEW_YORK"] },
+      CRYPTO: { enabled: false, sessions: ["ALL"] },
+    });
+    expect(audits).toContain("TRADING_SETTINGS_UPDATED");
+
+    // Unknown instrument, unknown session, or no session at all: rejected
+    expect((await patch({ instruments: { EURUSD: { enabled: true, sessions: ["ALL"] } } })).status).toBe(400);
+    expect((await patch({ instruments: { GOLD: { enabled: true, sessions: ["MOON"] } } })).status).toBe(400);
+    expect((await patch({ instruments: { GOLD: { enabled: true, sessions: [] } } })).status).toBe(400);
+  });
 });

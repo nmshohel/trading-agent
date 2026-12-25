@@ -84,7 +84,8 @@ def _runtime(**extra: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "account": {"id": "acc_1"},
         "strategies": [
-            {"id": "s1", "name": "smc_scalper_v1", "isActive": True, "parameters": {}},
+            {"id": "s1", "name": "Ema-20-Low-High", "isActive": True, "parameters": {}},
+            # A deleted strategy still listed by the API is ignored
             {"id": "s2", "name": "xauusd_ew_v1", "isActive": True, "parameters": {}},
         ],
         "settings": {
@@ -116,8 +117,8 @@ def test_scans_all_symbols_with_instrument_profiles(patched: list[dict[str, Any]
     assert created == 2
     by_sym = {c["symbol_specs"].symbol: c for c in patched}
     assert set(by_sym) == {"XAUUSDc", "XAGUSDc", "BTCUSDc"}
-    # Only the SMC scalper runs once it is active (legacy gold strategy skipped)
-    assert all(c["strategy"].name == "smc_scalper_v1" for c in patched)
+    # Only registry strategies run (the unknown row is skipped)
+    assert all(c["strategy"].name == "Ema-20-Low-High" for c in patched)
 
     gold, silver, btc = by_sym["XAUUSDc"], by_sym["XAGUSDc"], by_sym["BTCUSDc"]
     assert gold["max_spread"] == Decimal("0.50")
@@ -135,6 +136,32 @@ def test_scans_all_symbols_with_instrument_profiles(patched: list[dict[str, Any]
 
     assert {"k_XAUUSDc", "poi_XAUUSDc", "k_XAGUSDc", "poi_XAGUSDc"} <= keys
     assert set(last_trade) == {"XAUUSDc", "XAGUSDc"}
+
+
+def test_owner_settings_switch_instruments_off_and_pick_sessions(
+    patched: list[dict[str, Any]],
+) -> None:
+    runtime = _runtime()
+    runtime["settings"]["sessionWindows"] = {
+        "instruments": {
+            "GOLD": {"enabled": True, "sessions": ["ASIAN", "LONDON"]},
+            "CRYPTO": {"enabled": False, "sessions": ["ALL"]},
+        }
+    }
+    main_mod.run_multi_symbol_scan(
+        client=FakeClient([]),  # type: ignore[arg-type]
+        api=FakeApi(runtime),  # type: ignore[arg-type]
+        config=_config(),
+        offset_seconds=0,
+        symbols=["XAUUSDc", "XAGUSDc", "BTCUSDc"],
+        scanned_dedup_keys=set(),
+        symbol_last_trade_at={},
+        now_utc=datetime(2026, 12, 9, 13, 0, tzinfo=UTC),
+    )
+    by_sym = {c["symbol_specs"].symbol: c for c in patched}
+    assert set(by_sym) == {"XAUUSDc", "XAGUSDc"}  # Bitcoin switched off
+    assert by_sym["XAUUSDc"]["allowed_sessions"] == ["ASIAN", "LONDON"]
+    assert by_sym["XAGUSDc"]["allowed_sessions"] == ["LONDON", "NEW_YORK"]  # default
 
 
 def test_symbol_cooldown_applies_after_recent_trade(patched: list[dict[str, Any]]) -> None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 AssetClass = Literal["GOLD", "SILVER", "CRYPTO", "OTHER"]
 
@@ -99,3 +99,32 @@ def effective_deviation_points(
     if profile.max_deviation_price is None or point <= 0:
         return settings_points
     return max(settings_points, int((profile.max_deviation_price / point).to_integral_value()))
+
+
+TRADING_SESSIONS: tuple[str, ...] = ("ASIAN", "LONDON", "NEW_YORK", "ALL")
+
+
+def instrument_controls(
+    profile: InstrumentProfile, session_windows: dict[str, Any] | None
+) -> tuple[bool, tuple[str, ...]]:
+    """(trading enabled, allowed sessions) for `profile` from the owner's settings.
+
+    The settings' `sessionWindows.instruments` maps an asset class (GOLD / SILVER /
+    CRYPTO) to {"enabled": bool, "sessions": [...]}. A missing entry, or a missing or
+    unusable field in it, falls back to the profile: enabled, its own sessions.
+    """
+    raw = (session_windows or {}).get("instruments")
+    entry = raw.get(profile.asset_class) if isinstance(raw, dict) else None
+    if not isinstance(entry, dict):
+        return True, profile.allowed_sessions
+    enabled = entry.get("enabled")
+    sessions = entry.get("sessions")
+    picked: tuple[str, ...] = ()
+    if isinstance(sessions, list):
+        picked = tuple(
+            name for name in TRADING_SESSIONS if name in {str(s).upper() for s in sessions}
+        )
+    return (
+        enabled if isinstance(enabled, bool) else True,
+        picked or profile.allowed_sessions,
+    )

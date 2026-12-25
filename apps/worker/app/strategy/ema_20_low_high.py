@@ -11,6 +11,9 @@ Rules (owner specification):
 EMA200 with EMA50 rising for BUY (mirror for SELL), "ema" = EMA50 above/below EMA200
 only, "off" = no filter. Exits ignore it.
 
+`m15_adx_min` skips sideways markets: no entry while ADX(14) on M15 is below it
+(0 = off). Exits ignore it.
+
 `fresh_break` (default on) makes the entry the FIRST close beyond the band: the bar
 before closed inside it. Without it, any close beyond the band while flat enters,
 so a trade stopped out mid-move would re-enter on the next candle.
@@ -28,13 +31,16 @@ from typing import Any
 import pandas as pd
 
 from app.market.features import is_in_allowed_session
-from app.market.indicators import compute_ema
+from app.market.indicators import candles_to_dataframe, compute_adx, compute_ema
 from app.mt5.market_data import CandleBar
 from app.strategy.mtf_base import Direction, MtfStrategyBase, atr_of, iso_z, quantize, utc
 from app.strategy.signal import SetupCandidate, StrategyContext, build_dedup_key
 
 STRATEGY_NAME = "Ema-20-Low-High"
 M5_SECONDS = 300
+# M5 candles the worker fetches for the EMA bands (entries and the exit job); the
+# long history lets the EMAs settle to the values a chart shows
+EMA_HISTORY_BARS = 720
 
 
 def ema_bands(bars: list[CandleBar], period: int = 20) -> tuple[pd.Series, pd.Series]:
@@ -68,6 +74,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         min_stop_atr: float = 1.5,
         fresh_break: bool = True,
         m15_trend: str = "strict",
+        m15_adx_min: float = 0.0,
         sessions: list[str] | str | None = ("LONDON_NY_OVERLAP",),  # type: ignore[assignment]
         symbols: list[str] | str | None = ("XAUUSD",),  # type: ignore[assignment]
         max_signal_age_seconds: int = 240,
@@ -80,6 +87,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         self.min_stop_atr = Decimal(str(min_stop_atr))
         self.fresh_break = bool(fresh_break)
         self.m15_trend = str(m15_trend).lower()
+        self.m15_adx_min = float(m15_adx_min)
         if self.m15_trend not in ("strict", "ema", "off"):
             raise ValueError(f"m15_trend must be strict, ema or off, not {m15_trend!r}")
         if isinstance(sessions, str):
@@ -105,6 +113,21 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         if mid != mid or slow != slow or mid == slow:
             return None
         return "BUY" if mid > slow else "SELL"
+
+    def m15_adx(self, m15: list[CandleBar], period: int = 14) -> float | None:
+        """Latest ADX(14) of the closed M15 bars (None = not enough history)."""
+        if len(m15) < period * 3:
+            return None
+        df = candles_to_dataframe(m15)
+        val = float(compute_adx(df["high"], df["low"], df["close"], period).iloc[-1])
+        return None if val != val else val
+
+    def is_sideways(self, m15: list[CandleBar]) -> bool:
+        """True when the sideways filter is on and the M15 ADX is below its minimum."""
+        if self.m15_adx_min <= 0:
+            return False
+        adx = self.m15_adx(m15)
+        return adx is None or adx < self.m15_adx_min
 
     def evaluate(self, ctx: StrategyContext) -> SetupCandidate | None:
         if not self.trades_symbol(ctx.symbol) or not self.environment_ok(ctx):
@@ -135,6 +158,8 @@ class Ema20LowHighStrategy(MtfStrategyBase):
             return None
         m15 = sorted(ctx.m15_bars, key=lambda b: b.candle_time)
         if self.m15_trend != "off" and self.m15_trend_direction(m15) != direction:
+            return None
+        if self.is_sideways(m15):
             return None
 
         dedup_key = build_dedup_key(
@@ -190,6 +215,11 @@ class Ema20LowHighStrategy(MtfStrategyBase):
                 f"M5 close {c1:.2f} {broke} (high {h1:.2f} / low {l1:.2f})",
                 "London / New York overlap",
                 f"M15 trend filter: {self.m15_trend}",
+                *(
+                    [f"Not sideways: M15 ADX >= {self.m15_adx_min:g}"]
+                    if self.m15_adx_min > 0
+                    else []
+                ),
                 f"Protective SL beyond the opposite band at {stop}",
                 f"Exit on an M5 close {exit_band} (TP parked at {self.target_reward_risk}R)",
             ],

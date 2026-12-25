@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from app.jobs.indicator_exit import EXIT_RULE_STRATEGIES, IndicatorExitTracker, run_indicator_exits
+from app.market.features import BlackoutWindowSpec
 from app.mt5.client import MT5Client
 from app.mt5.execution import proposal_comment
 from app.mt5.market_data import CandleBar
@@ -15,8 +17,7 @@ from app.queue.locks import ExecutionLockManager
 from app.strategy.ema_20_low_high import Ema20LowHighStrategy, ema_band_exit_due, ema_bands
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
 from app.strategy.signal import StrategyContext
-from tests.test_ema_21_144 import FakeEventApi, FakeMT5WithRates, _position
-from tests.test_phase7_execution import FakeRedis, _cfg
+from tests.test_phase7_execution import FakeMT5Execution, FakeRedis, _cfg
 
 D = Decimal
 SYMBOL = "XAUUSDm"
@@ -150,6 +151,37 @@ def test_band_exit_rule_direction() -> None:
     assert float(low.iloc[-1]) < 2000 < float(high.iloc[-1])
 
 
+# ------------------------------------------------------------------ exit job
+class FakeMT5WithRates(FakeMT5Execution):
+    def __init__(self, closes: list[float], last_start: datetime, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.rates = [
+            {"time": int(b.candle_time.timestamp()), "open": float(b.open),
+             "high": float(b.high), "low": float(b.low), "close": float(b.close),
+             "tick_volume": 100}
+            for b in _bars(closes, last_start)
+        ]
+
+    def copy_rates_from_pos(self, symbol: str, tf: int, start: int, count: int) -> Any:
+        return self.rates[-count:]
+
+
+class FakeEventApi:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    def send_event(self, **kw: Any) -> dict[str, Any]:
+        self.events.append(kw)
+        return {}
+
+
+def _position(comment: str, opened: datetime, ticket: int = 777) -> Any:
+    return SimpleNamespace(
+        ticket=ticket, symbol="XAUUSDc", type=0, volume=0.01, magic=260101,
+        comment=comment, time=int(opened.timestamp()), price_open=2050.0,
+    )
+
+
 def test_exit_job_closes_tracked_buy_on_close_below_ema20_low(tmp_path: Path) -> None:
     last = datetime(2026, 12, 9, 13, 50, tzinfo=UTC)
     fake = FakeMT5WithRates(
@@ -170,3 +202,69 @@ def test_exit_job_closes_tracked_buy_on_close_below_ema20_low(tmp_path: Path) ->
     req = fake.sent_requests[0]
     assert req["position"] == 777 and req["type"] == 1  # SELL closes the BUY
     assert "EMA20(low)" in api.events[0]["message"]
+
+
+def test_sideways_filter_blocks_entries_when_m15_adx_is_low() -> None:
+    bars = _bars(FLAT + [2003.0])
+    # The M15 fixture trends hard (ADX near 100): a moderate minimum lets it through
+    assert Ema20LowHighStrategy(m15_adx_min=20).evaluate(_ctx(bars)) is not None
+    # Above any reachable ADX: treated as sideways, no entry
+    assert Ema20LowHighStrategy(m15_adx_min=101).evaluate(_ctx(bars)) is None
+    # Off by default
+    assert Ema20LowHighStrategy().m15_adx_min == 0
+    strat = build_multi_symbol_strategy("Ema-20-Low-High", parameters={"m15AdxMin": 15})
+    assert isinstance(strat, Ema20LowHighStrategy) and strat.m15_adx_min == 15.0
+
+
+def _run_exit(tmp_path: Path, positions: list[Any]) -> tuple[Any, int]:
+    last = datetime(2026, 12, 9, 13, 50, tzinfo=UTC)
+    fake = FakeMT5WithRates(FLAT + [1997.0], last, positions=positions)
+    tracker = IndicatorExitTracker(tmp_path / "state.json")
+    tracker.track(proposal_id="prop_band_1", strategy="Ema-20-Low-High", symbol="XAUUSDc",
+                  direction="BUY")
+    closed = run_indicator_exits(
+        client=MT5Client(mt5_module=fake), api=FakeEventApi(), config=_cfg(),  # type: ignore[arg-type]
+        locks=ExecutionLockManager("redis://unused", redis_client=FakeRedis()),
+        tracker=tracker, offset_seconds=0, checked={},
+        now_utc=last + timedelta(minutes=5, seconds=10),
+    )
+    return fake, closed
+
+
+def test_exit_job_ignores_untracked_and_pre_entry_candles(tmp_path: Path) -> None:
+    last = datetime(2026, 12, 9, 13, 50, tzinfo=UTC)
+    other = _position(proposal_comment("prop_other"), opened=last - timedelta(minutes=30))
+    fake, closed = _run_exit(tmp_path, [other])
+    assert closed == 0 and not fake.sent_requests
+    # Filled after the last closed candle: that candle must not trigger the exit
+    fresh = _position(proposal_comment("prop_band_1"), opened=last + timedelta(minutes=6))
+    fake, closed = _run_exit(tmp_path, [fresh])
+    assert closed == 0 and not fake.sent_requests
+
+
+def test_tracker_persists_across_restarts(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    IndicatorExitTracker(path).track(
+        proposal_id="prop_band_9", strategy="Ema-20-Low-High", symbol="XAUUSDc", direction="SELL"
+    )
+    again = IndicatorExitTracker(path)
+    assert again.lookup(proposal_comment("prop_band_9"))["direction"] == "SELL"  # type: ignore[index]
+
+
+def test_environment_blocks_spread_rollover_blackout_and_cooldown() -> None:
+    strat = Ema20LowHighStrategy()
+    bars = _bars(FLAT + [2003.0])
+    base = _ctx(bars)
+    now = base.now_utc
+    assert strat.evaluate(base) is not None
+    bid = base.current_bid
+    assert strat.evaluate(base.model_copy(update={"current_ask": bid + D("0.90")})) is None
+    rollover = base.model_copy(update={"now_utc": now.replace(hour=21, minute=30)})
+    assert strat.environment_ok(rollover) is False
+    blackout = BlackoutWindowSpec(
+        id="bo_1", title="US CPI", starts_at=now - timedelta(minutes=10),
+        ends_at=now + timedelta(minutes=20), is_active=True,
+    )
+    assert strat.evaluate(base.model_copy(update={"blackouts": [blackout]})) is None
+    cooldown = base.model_copy(update={"cooldown_until": now + timedelta(minutes=10)})
+    assert strat.evaluate(cooldown) is None

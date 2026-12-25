@@ -14,23 +14,31 @@ pytest
 
 Never commit `.env` or MT5 passwords. Store broker credentials in Windows Credential Manager.
 
-## SMC Scalper — Gold · Silver · Bitcoin (`smc_scalper_v1`)
+## Strategy: `Ema-20-Low-High` (Gold, M5)
 
-Multi-timeframe Smart Money Concepts scalper, scanned on every closed **M3** candle
-for every symbol in `MT5_SYMBOL` + `MT5_SYMBOLS`:
+The only strategy (`app/strategy/ema_20_low_high.py`, registered in
+`app/strategy/registry.py`). The worker scans every closed M3 candle and acts on the M5
+candle that just closed:
 
 | Step | Timeframe | Rule |
 |------|-----------|------|
-| Bias | M15 | close > EMA50 > EMA200 and EMA50 rising (BUY), mirror for SELL; no bias → no trade |
-| Setup | M5 | last 6 bars pull back into a **fresh** Order Block / FVG, inside discount (BUY) / premium (SELL) |
-| Entry | M3 | last closed candle is the first to close beyond the latest M3 swing (CHoCH) → MARKET order |
-| Risk | — | SL beyond the M3 pullback extreme + 0.3×ATR(M3) (+spread for SELL); TP = 2R; skip if spread > 25% of risk or no room to opposing M5 liquidity |
-| Quality | — | confluence score (OB/FVG, liquidity sweep, displacement, volume, RSI, London/NY overlap) → grade A+/A/B; score < 4 → skip |
+| Time | — | London / New York overlap only (12–16 UTC) |
+| Trend | M15 | BUY needs close > EMA50 > EMA200 with EMA50 rising; mirror for SELL |
+| Sideways filter | M15 | optional `m15AdxMin`: no entry while ADX(14) is below it (0 = off) |
+| Entry | M5 | BUY on the first close above EMA20(high), SELL on the first close below EMA20(low) |
+| Exit | M5 | BUY closes on an M5 close below EMA20(low), SELL on one above EMA20(high) (`app/jobs/indicator_exit.py`) |
+| Risk | — | protective SL beyond the opposite band (1 ATR buffer, at least 1.5 ATR); TP parked at 10R |
 
-Per-instrument profiles (`app/market/instruments.py`):
+100-day Gold replay (Sep–Dec 2026, band exit simulated): 66 trades, 30.3% win, +11.29R,
+max DD 7.24R; with `m15AdxMin` 15: 53 trades, +12.22R, max DD 6.3R. Nov–Dec was negative
+either way. Validate on DEMO before trusting these numbers.
 
-| Asset | Sessions (UTC) | Weekend / rollover | Max spread | Correlation group |
-|-------|----------------|--------------------|------------|-------------------|
+Per-instrument profiles (`app/market/instruments.py`) give each asset its default
+sessions, spread cap and correlation group. The owner can switch Gold / Silver / Bitcoin
+on or off and pick their sessions on the Settings page (`sessionWindows.instruments`).
+
+| Asset | Default sessions (UTC) | Weekend / rollover | Max spread | Correlation group |
+|-------|------------------------|--------------------|------------|-------------------|
 | Gold `XAU*` | London + New York | closed / blocked | `maxSpread` setting | METALS |
 | Silver `XAG*` | London + New York | closed / blocked | 0.060 | METALS |
 | Bitcoin `BTC*` | 24h | open / not blocked | 35.00 | CRYPTO |
@@ -39,51 +47,22 @@ Exposure guards: max 1 position per symbol, `maxPositions` total (≤ 3), `maxDa
 total, `MAX_TRADES_PER_SYMBOL_PER_DAY` per symbol, `SYMBOL_COOLDOWN_MINUTES` after a trade,
 and no same-direction Gold + Silver stacking.
 
-## ICT strategies (all M15/M5 analysis, M3 entry, all symbols)
-
-Built on `app/strategy/mtf_base.py` (shared filters, M15 bias, SL/TP, grading) and
-registered in `app/strategy/registry.py`. Scanner priority per symbol & M3 candle:
-`smc_scalper_v1` → `cisd_v1` → `turtle_soup_v1` → `crt_v1` (first proposal wins).
-None of them trades against a clear M15 trend; an aligned trend adds +2 confluence.
-
-| Strategy | Setup | Entry trigger (M3) | Stop / target |
-|----------|-------|--------------------|---------------|
-| `cisd_v1` — Change in State of Delivery | A run of ≥2 same-direction candles (delivery leg) sweeps liquidity (M3 range extreme or M5 sweep) | First close beyond the **open** of the leg's first candle | Beyond leg extreme / 2R |
-| `turtle_soup_v1` — ICT Turtle Soup | Previous-day high/low, Asian-session high/low, or M15 swing level is broken by ≤ 1×ATR(M5) | First close back inside the level (failed breakout) | Beyond sweep extreme / 2R; one trade per level per day |
-| `crt_v1` — Candle Range Theory | Last closed M15 candle = range; next M15 period sweeps one side (≤ 50% of range) without touching the other | First close back inside the range | Beyond sweep extreme / **opposite range extreme**, only if ≥ 2R |
-
-Backtest any combination: `--strategies cisd_v1,crt_v1` or `--strategies all`.
-
-### 90-day replay results (Exness Standard, Gold/Silver 89 days, BTC 69 days)
-
-| Set (2R target) | Trades/day | Win rate | Total | Max losing streak | Max DD |
-|-----------------|-----------:|---------:|------:|------------------:|-------:|
-| `cisd_v1` only | 1.92 | 36.0% | **+10.0R** | 8 | 13.0R |
-| `smc_scalper_v1` only | 0.68 | 34.1% | +1.0R | 8 | 9.0R |
-| `smc_scalper_v1` + `cisd_v1` (**active by default**) | 2.38 | 33.5% | +1.0R | 8 | 20.0R |
-| all four | 6.06 | 31.7% | +17.3R | 12 | 31.7R |
-
-Lower targets raise the win rate but lose money after spread (all four at 1R:
-36.8% / −39.4R; at 0.5R: 43.8% / −39.8R). Turtle Soup and CRT were negative on
-their own in every 90-day run. In the CISD-only run, BTC lost −6R while Silver made
-+14R. A small sample: validate on DEMO before trusting any of these numbers.
-
-### Switching an existing database to the scalper profile
+### Applying the profile to an existing database
 
 ```powershell
-pnpm db:scalper   # seeds all 4 strategies, activates cisd_v1 + smc_scalper_v1, 0.50% risk, 7 trades/day, 3 positions,
-                  # 2% daily / 5% weekly loss limits, DEMO auto-execute (never on LIVE)
+pnpm db:scalper   # upserts Ema-20-Low-High (active), 0.50% risk, 10 trades/day, 3 positions,
+                  # 10% daily / 20% weekly loss limits, DEMO auto-execute (never on LIVE)
 ```
 
 ### Replay backtest on real MT5 history
 
 ```powershell
 cd apps\worker
-.\.venv\Scripts\python -m backtest.smc_replay --mt5 --symbols XAUUSDc,XAGUSDc,BTCUSDc --days 30
+.\.venv\Scripts\python -m backtest.smc_replay --mt5 --symbols XAUUSDm --days 30
 ```
 
 Prints trades/day, win rate, total R, max consecutive losses, max drawdown (R) and
-per-symbol / per-grade breakdowns. Run it before trusting the strategy with real money.
+per-symbol breakdowns. Run it before trusting the strategy with real money.
 
 ## Telegram alerts (optional)
 

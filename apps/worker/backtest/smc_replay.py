@@ -1,15 +1,18 @@
-"""Multi-symbol replay backtest: SMC, CISD, Turtle Soup and CRT (M15/M5 analysis, M3 entry).
+"""Multi-symbol replay backtest of the registry strategies (M15/M5 analysis, M3 scan).
 
 Builds M3/M5/M15 candles from M1 history, replays the live strategy on every closed
 M3 candle with the same per-instrument rules the worker uses (sessions, weekend,
 rollover, spread caps, one position per symbol, per-symbol daily cap, cooldown,
 global daily trade cap), and manages exits on M1 bars (SL checked before TP).
+Strategies with an indicator exit (Ema-20-Low-High) also close on the
+first M5 candle close that fires their rule, at that close, like the worker's
+indicator-exit job.
 
 Results are reported in R multiples (1R = the risk of one trade), so they are
 independent of account size. Equity compounding uses --risk-percent.
 
 Usage (Windows, MT5 terminal logged in, worker .env configured):
-    python -m backtest.smc_replay --mt5 --symbols XAUUSDc,XAGUSDc,BTCUSDc --days 30 --strategies all
+    python -m backtest.smc_replay --mt5 --symbols XAUUSDm --days 30 --strategies Ema-20-Low-High
 Offline from an M1 CSV (backtest.data_loader format):
     python -m backtest.smc_replay --csv data/XAUUSDc_M1.csv
 """
@@ -25,8 +28,10 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
+from app.jobs.indicator_exit import EXIT_RULES
 from app.market.instruments import resolve_instrument_profile
 from app.mt5.market_data import CandleBar, SupportedTimeframe
+from app.strategy.ema_20_low_high import EMA_HISTORY_BARS
 from app.strategy.registry import STRATEGY_CLASSES
 from app.strategy.signal import StrategyContext
 
@@ -61,9 +66,9 @@ class ReplayTrade:
     take_profit: Decimal
     exit_price: Decimal
     r_multiple: Decimal
-    exit_reason: Literal["SL", "TP", "END_OF_DATA"]
+    exit_reason: Literal["SL", "TP", "RULE", "END_OF_DATA"]
     grade: str
-    strategy: str = "smc_scalper_v1"
+    strategy: str = "Ema-20-Low-High"
 
 
 @dataclass
@@ -77,7 +82,7 @@ class _Open:
     risk: Decimal
     grade: str
     spread: Decimal = Decimal("0")
-    strategy: str = "smc_scalper_v1"
+    strategy: str = "Ema-20-Low-High"
 
 
 @dataclass
@@ -174,6 +179,24 @@ def _check_exit(pos: _Open, bar: CandleBar) -> tuple[Decimal, Literal["SL", "TP"
     return None
 
 
+def _rule_exit(
+    pos: _Open, bar: CandleBar, m5: list[CandleBar], m5_index: dict[datetime, int]
+) -> Decimal | None:
+    """Close price when `bar` (M1) ends an M5 candle that fires the strategy's exit rule."""
+    rule = EXIT_RULES.get(pos.strategy)
+    end = bar.candle_time + timedelta(minutes=1)
+    if rule is None or end.minute % 5 != 0:
+        return None
+    i = m5_index.get(end - timedelta(minutes=5))
+    if i is None or m5[i].candle_time + timedelta(minutes=5) <= pos.opened_at:
+        return None
+    history = m5[max(0, i + 1 - EMA_HISTORY_BARS) : i + 1]
+    if not rule[0](history, pos.direction):
+        return None
+    # Candles are BID prices; a SELL is closed at the ASK
+    return bar.close if pos.direction == "BUY" else bar.close + pos.spread
+
+
 def _build(name: str, digits: int, params: dict[str, float] | None) -> Any:
     """Build a registry strategy; overrides are applied only where the class accepts them."""
     cls = STRATEGY_CLASSES[name]
@@ -200,6 +223,7 @@ def replay_symbols(
     # Pre-build timeframes and a global M3 event timeline across all symbols
     frames: dict[str, dict[str, list[CandleBar]]] = {}
     events: list[tuple[datetime, str, int]] = []
+    m5_index: dict[str, dict[datetime, int]] = {}
     for sym, m1 in m1_by_symbol.items():
         m1s = sorted(m1, key=lambda b: b.candle_time)
         # Entry bars (M3 by default; 1 -> M1 entries on the raw M1 bars)
@@ -210,6 +234,7 @@ def replay_symbols(
             "M5": resample(m1s, 5, "M5"),
             "M15": resample(m1s, 15, "M15"),
         }
+        m5_index[sym] = {b.candle_time: k for k, b in enumerate(frames[sym]["M5"])}
         for i, b in enumerate(m3):
             events.append((b.candle_time + timedelta(minutes=entry_minutes), sym, i))
     events.sort()
@@ -223,7 +248,7 @@ def replay_symbols(
     daily_symbol: dict[tuple[date, str], int] = defaultdict(int)
     dedup: set[str] = set()
     trading_days: set[date] = set()
-    names = strategy_names or ["smc_scalper_v1"]
+    names = strategy_names or list(STRATEGY_CLASSES)
     built: dict[str, list[Any]] = {}
 
     for now, sym, i3 in events:
@@ -240,6 +265,10 @@ def replay_symbols(
                 if bar.candle_time < pos.opened_at:
                     continue
                 hit = _check_exit(pos, bar)
+                if hit is None:
+                    rule_price = _rule_exit(pos, bar, f["M5"], m5_index[sym])
+                    if rule_price is not None:
+                        hit = (rule_price, "RULE")
                 if hit is not None:
                     price, reason = hit
                     move = price - pos.entry if pos.direction == "BUY" else pos.entry - price
@@ -278,6 +307,7 @@ def replay_symbols(
 
         m3 = f["M3"][max(0, i3 - 119) : i3 + 1]
         m5 = f["M5"][max(0, c["M5"] - 200) : c["M5"]]
+        m5_history = f["M5"][max(0, c["M5"] - EMA_HISTORY_BARS) : c["M5"]]
         m15 = f["M15"][max(0, c["M15"] - 260) : c["M15"]]
         spread = (spreads or {}).get(sym, DEFAULT_SPREADS[profile.asset_class])
         close = m3[-1].close
@@ -297,6 +327,7 @@ def replay_symbols(
             m15_bars=m15,
             m5_bars=m5,
             m3_bars=m3,
+            m5_history_bars=m5_history,
             current_bid=close,
             current_ask=close + spread,
             max_spread=max_spread,
@@ -481,7 +512,7 @@ def _load_from_mt5(symbols: list[str], days: int) -> dict[str, list[CandleBar]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="SMC scalper multi-symbol replay")
+    parser = argparse.ArgumentParser(description="Multi-symbol strategy replay")
     parser.add_argument("--mt5", action="store_true", help="Load M1 history from MT5")
     parser.add_argument("--symbols", type=str, default="XAUUSDc,XAGUSDc,BTCUSDc")
     parser.add_argument("--days", type=int, default=30)
@@ -497,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strategies",
         type=str,
-        default="smc_scalper_v1",
+        default="Ema-20-Low-High",
         help="Comma list from: " + ",".join(STRATEGY_CLASSES) + " (or 'all')",
     )
     parser.add_argument("--save-csv-dir", type=str, default=None, help="Save loaded M1 data")
