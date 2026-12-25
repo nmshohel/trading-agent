@@ -190,9 +190,10 @@ class TelegramNotifier:
 
     def position_closed(self, closed: ClosedPosition) -> None:
         icon = "💰" if closed.net_profit > 0 else ("🔻" if closed.net_profit < 0 else "➖")
+        amount = f"{_fmt_money(closed.net_profit)} {closed.currency}".rstrip()
         lines = [
             f"{icon} <b>Closed {_esc(closed.side)} {_esc(closed.symbol)}</b>",
-            f"P/L: <b>{_fmt_money(closed.net_profit)}</b>",
+            f"P/L: <b>{_esc(amount)}</b>",
             f"Open: {_esc(closed.open_price)}",
         ]
         if closed.close_price is not None:
@@ -231,6 +232,7 @@ class ClosedPosition:
     open_price: float
     close_price: float | None
     net_profit: float
+    currency: str = ""  # account currency (USD, USC, ...)
 
 
 @dataclass(frozen=True)
@@ -274,6 +276,10 @@ class ClosedPositionWatcher:
             return []
 
         closed: list[ClosedPosition] = []
+        gone = [ticket for ticket in previous if ticket not in current]
+        currency = (
+            str(getattr(client.account_info(), "currency", "") or "") if gone else ""
+        )
         for ticket, info in previous.items():
             if ticket in current:
                 continue
@@ -296,6 +302,7 @@ class ClosedPositionWatcher:
                     open_price=info.open_price,
                     close_price=close_price,
                     net_profit=round(net, 2),
+                    currency=currency,
                 )
             )
         return closed

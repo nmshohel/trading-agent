@@ -109,6 +109,9 @@ class _FakeClient:
         self.positions: list[SimpleNamespace] = []
         self.deals: dict[int, list[SimpleNamespace]] = {}
 
+    def account_info(self):
+        return SimpleNamespace(currency="USC")
+
     def positions_get(self):
         return self.positions
 
@@ -146,4 +149,4 @@ def test_watcher_reports_bot_closures_with_net_profit() -> None:
 
     sent: list[dict] = []
     _notifier(sent).position_closed(c)
-    assert "+49.50" in sent[0]["body"]["text"]
+    assert "P/L: <b>+49.50 USC</b>" in sent[0]["body"]["text"]
