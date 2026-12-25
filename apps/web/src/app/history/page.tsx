@@ -35,9 +35,26 @@ function instrumentOf(symbol: string): { label: string; className: string } {
   return { label: symbol, className: "bg-slate-800 text-slate-300" };
 }
 
-/** "2026-12-25 13:05:00" (UTC) from an ISO timestamp. */
-function utcTime(iso: string | null): string {
-  return iso ? iso.slice(0, 19).replace("T", " ") : "—";
+// Bangladesh Standard Time (UTC+6, no daylight saving)
+const BD_TIME = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Dhaka",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+/** "2026-12-25 19:05:00" in Bangladesh time from an ISO timestamp. */
+function bdTime(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    BD_TIME.formatToParts(date).find((x) => x.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
 }
 
 /** How long the trade was open, e.g. "2h 15m" or "45m". */
@@ -113,8 +130,8 @@ export default function TradeHistoryPage() {
                   <th className="px-4 py-2.5">Instrument</th>
                   <th className="px-4 py-2.5">Side</th>
                   <th className="px-4 py-2.5">Vol</th>
-                  <th className="px-4 py-2.5">Entry (UTC)</th>
-                  <th className="px-4 py-2.5">Exit (UTC)</th>
+                  <th className="px-4 py-2.5">Entry (BD time)</th>
+                  <th className="px-4 py-2.5">Exit (BD time)</th>
                   <th className="px-4 py-2.5">Held</th>
                   <th className="px-4 py-2.5">Open / Close</th>
                   <th className="px-4 py-2.5">Comm / Swap</th>
@@ -138,10 +155,10 @@ export default function TradeHistoryPage() {
                       <td className="px-4 py-2.5">{p.side}</td>
                       <td className="px-4 py-2.5">{p.volume}</td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
-                        {utcTime(p.openedAt)}
+                        {bdTime(p.openedAt)}
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
-                        {utcTime(p.closedAt)}
+                        {bdTime(p.closedAt)}
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
                         {heldFor(p.openedAt, p.closedAt)}
