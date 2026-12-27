@@ -14,15 +14,20 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
+
+from app.mt5.market_data import mt5_epoch_to_utc
 
 logger = logging.getLogger("trading_worker.telegram")
 
 TELEGRAM_API = "https://api.telegram.org"
 _MAX_QUEUE = 200
 _MAX_TEXT = 4000
+# Bangladesh Standard Time (UTC+6, no daylight saving)
+_BD_TZ = timezone(timedelta(hours=6))
 
 
 def _esc(value: Any) -> str:
@@ -32,6 +37,10 @@ def _esc(value: Any) -> str:
 def _fmt_money(value: float) -> str:
     sign = "+" if value > 0 else ""
     return f"{sign}{value:,.2f}"
+
+
+def _fmt_bd_time(value: datetime) -> str:
+    return f"{value.astimezone(_BD_TZ):%Y-%m-%d %H:%M:%S} (BD time)"
 
 
 class TelegramNotifier:
@@ -198,6 +207,10 @@ class TelegramNotifier:
         ]
         if closed.close_price is not None:
             lines.append(f"Close: {_esc(closed.close_price)}")
+        if closed.opened_at is not None:
+            lines.append(f"Entry time: {_fmt_bd_time(closed.opened_at)}")
+        if closed.closed_at is not None:
+            lines.append(f"Exit time: {_fmt_bd_time(closed.closed_at)}")
         lines.append(f"Lots: {_esc(closed.volume)} · Ticket: {_esc(closed.ticket)}")
         self.send("\n".join(lines))
 
@@ -233,6 +246,8 @@ class ClosedPosition:
     close_price: float | None
     net_profit: float
     currency: str = ""  # account currency (USD, USC, ...)
+    opened_at: datetime | None = None  # UTC
+    closed_at: datetime | None = None  # UTC
 
 
 @dataclass(frozen=True)
@@ -241,6 +256,7 @@ class _Tracked:
     side: str
     volume: float
     open_price: float
+    open_epoch: int  # MT5 server time
 
 
 class ClosedPositionWatcher:
@@ -254,7 +270,9 @@ class ClosedPositionWatcher:
         self._symbols = set(symbols)
         self._open: dict[int, _Tracked] | None = None
 
-    def poll(self, client: Any) -> list[ClosedPosition]:
+    def poll(
+        self, client: Any, *, server_offset_seconds: int
+    ) -> list[ClosedPosition]:
         positions = client.positions_get() or []
         current: dict[int, _Tracked] = {}
         for pos in positions:
@@ -268,6 +286,7 @@ class ClosedPositionWatcher:
                 side="BUY" if int(getattr(pos, "type", 0)) == 0 else "SELL",
                 volume=float(getattr(pos, "volume", 0.0)),
                 open_price=float(getattr(pos, "price_open", 0.0)),
+                open_epoch=int(getattr(pos, "time", 0)),
             )
 
         previous = self._open
@@ -286,6 +305,7 @@ class ClosedPositionWatcher:
             deals = client.history_deals_get(position=ticket) or []
             net = 0.0
             close_price: float | None = None
+            close_epoch = 0
             for deal in deals:
                 net += float(getattr(deal, "profit", 0.0))
                 net += float(getattr(deal, "commission", 0.0))
@@ -293,6 +313,7 @@ class ClosedPositionWatcher:
                 net += float(getattr(deal, "fee", 0.0))
                 if int(getattr(deal, "entry", 0)) in (1, 2, 3):  # OUT / INOUT / OUT_BY
                     close_price = float(getattr(deal, "price", 0.0))
+                    close_epoch = int(getattr(deal, "time", 0))
             closed.append(
                 ClosedPosition(
                     ticket=ticket,
@@ -303,6 +324,16 @@ class ClosedPositionWatcher:
                     close_price=close_price,
                     net_profit=round(net, 2),
                     currency=currency,
+                    opened_at=(
+                        mt5_epoch_to_utc(info.open_epoch, server_offset_seconds)
+                        if info.open_epoch > 0
+                        else None
+                    ),
+                    closed_at=(
+                        mt5_epoch_to_utc(close_epoch, server_offset_seconds)
+                        if close_epoch > 0
+                        else None
+                    ),
                 )
             )
         return closed

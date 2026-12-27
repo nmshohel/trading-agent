@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
 
 from app.monitoring.telegram import ClosedPositionWatcher, TelegramNotifier
+
+OFFSET = 3 * 3600  # broker server runs at UTC+3
+
+
+def _server_epoch(*utc: int) -> int:
+    return int(datetime(*utc, tzinfo=UTC).timestamp()) + OFFSET
 
 
 def _notifier(sent: list[dict], status: int = 200, **kwargs) -> TelegramNotifier:
@@ -121,7 +128,13 @@ class _FakeClient:
 
 def _pos(ticket: int, magic: int = 7, symbol: str = "XAUUSDm") -> SimpleNamespace:
     return SimpleNamespace(
-        ticket=ticket, magic=magic, symbol=symbol, type=0, volume=0.05, price_open=2650.0
+        ticket=ticket,
+        magic=magic,
+        symbol=symbol,
+        type=0,
+        volume=0.05,
+        price_open=2650.0,
+        time=_server_epoch(2026, 12, 25, 13, 5, 0),
     )
 
 
@@ -130,17 +143,24 @@ def test_watcher_reports_bot_closures_with_net_profit() -> None:
     watcher = ClosedPositionWatcher(magic=7, symbols=["XAUUSDm"])
 
     client.positions = [_pos(1), _pos(2, magic=999)]
-    assert watcher.poll(client) == []  # first poll only seeds
+    assert watcher.poll(client, server_offset_seconds=OFFSET) == []  # first poll only seeds
 
     client.positions = [_pos(1), _pos(3)]
-    assert watcher.poll(client) == []  # new position, nothing closed
+    assert watcher.poll(client, server_offset_seconds=OFFSET) == []  # new position, nothing closed
 
     client.positions = [_pos(3)]
     client.deals[1] = [
         SimpleNamespace(entry=0, price=2650.0, profit=0.0, commission=-0.2, swap=0.0),
-        SimpleNamespace(entry=1, price=2660.0, profit=50.0, commission=-0.2, swap=-0.1),
+        SimpleNamespace(
+            entry=1,
+            price=2660.0,
+            profit=50.0,
+            commission=-0.2,
+            swap=-0.1,
+            time=_server_epoch(2026, 12, 25, 18, 30, 15),
+        ),
     ]
-    closed = watcher.poll(client)
+    closed = watcher.poll(client, server_offset_seconds=OFFSET)
     assert len(closed) == 1
     c = closed[0]
     assert (c.ticket, c.symbol, c.side) == (1, "XAUUSDm", "BUY")
@@ -150,3 +170,6 @@ def test_watcher_reports_bot_closures_with_net_profit() -> None:
     sent: list[dict] = []
     _notifier(sent).position_closed(c)
     assert "P/L: <b>+49.50 USC</b>" in sent[0]["body"]["text"]
+    text = sent[0]["body"]["text"]
+    assert "Entry time: 2026-12-25 19:05:00 (BD time)" in text
+    assert "Exit time: 2026-12-26 00:30:15 (BD time)" in text

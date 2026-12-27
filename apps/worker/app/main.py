@@ -796,7 +796,9 @@ def main(argv: list[str] | None = None) -> int:
                 ):
                     last_close_watch = now
                     try:
-                        for closed in close_watcher.poll(client):
+                        for closed in close_watcher.poll(
+                            client, server_offset_seconds=offset_seconds
+                        ):
                             notifier.position_closed(closed)
                     except Exception as exc:
                         logger.warning(
