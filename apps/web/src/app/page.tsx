@@ -112,7 +112,7 @@ export default function DashboardPage() {
               <div>
                 <h1 className="text-2xl font-bold">Trading Dashboard</h1>
                 <p className="text-xs text-slate-400">
-                  Exness MT5 · Gold · Silver · Bitcoin · SMC Scalper · Capital-Preservation First
+                  Exness MT5 · Gold · Bitcoin · SMC Scalper · Capital-Preservation First
                 </p>
               </div>
 

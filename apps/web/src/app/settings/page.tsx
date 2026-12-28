@@ -23,7 +23,7 @@ interface TradingSettings {
   sessionWindows?: Record<string, unknown>;
 }
 
-type InstrumentKey = "GOLD" | "SILVER" | "CRYPTO";
+type InstrumentKey = "GOLD" | "CRYPTO";
 type SessionKey = "ASIAN" | "LONDON" | "LONDON_NY_OVERLAP" | "NEW_YORK" | "ALL";
 interface InstrumentControl {
   enabled: boolean;
@@ -33,7 +33,6 @@ type InstrumentControls = Record<InstrumentKey, InstrumentControl>;
 
 const INSTRUMENTS: { key: InstrumentKey; label: string }[] = [
   { key: "GOLD", label: "Gold (XAUUSD)" },
-  { key: "SILVER", label: "Silver (XAGUSD)" },
   { key: "CRYPTO", label: "Bitcoin (BTCUSD)" },
 ];
 const SESSIONS: { key: SessionKey; label: string }[] = [
@@ -48,7 +47,6 @@ const SESSIONS: { key: SessionKey; label: string }[] = [
 // The worker's built-in defaults, used until the owner saves their own choice
 const DEFAULT_CONTROLS: InstrumentControls = {
   GOLD: { enabled: true, sessions: ["LONDON", "NEW_YORK"] },
-  SILVER: { enabled: true, sessions: ["LONDON", "NEW_YORK"] },
   CRYPTO: { enabled: true, sessions: ["ALL"] },
 };
 
@@ -161,15 +159,12 @@ export default function SettingsPage() {
 
   const saveInstruments = async (csrfToken: string | null) => {
     if (!csrfToken || !instDraft || instSaving) return;
-    const empty = INSTRUMENTS.find(
-      ({ key }) => instDraft[key].enabled && instDraft[key].sessions.length === 0,
-    );
-    if (empty) {
-      setInstMsg({
-        ok: false,
-        text: `${empty.label}: pick at least one session (or switch it OFF).`,
-      });
-      return;
+    // No session picked means "do not trade it": save the instrument as OFF
+    const instruments = { ...instDraft };
+    for (const { key } of INSTRUMENTS) {
+      if (instruments[key].sessions.length === 0) {
+        instruments[key] = { ...instruments[key], enabled: false };
+      }
     }
     setInstMsg(null);
     setInstSaving(true);
@@ -181,7 +176,7 @@ export default function SettingsPage() {
           "x-csrf-token": csrfToken,
         },
         credentials: "include",
-        body: JSON.stringify({ instruments: instDraft }),
+        body: JSON.stringify({ instruments }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
@@ -632,8 +627,8 @@ export default function SettingsPage() {
                       Choose which instruments the bot opens new trades on, and in
                       which sessions: this is the only place that sets the trading
                       hours. Switching one OFF stops new entries only: open
-                      positions keep their SL / TP and exits. Gold and Silver never
-                      trade on weekends or in the 03:00–04:00 rollover.
+                      positions keep their SL / TP and exits. Gold never
+                      trades on weekends or in the 03:00–04:00 rollover.
                     </p>
                   </div>
                   <div className="space-y-2">
@@ -674,6 +669,11 @@ export default function SettingsPage() {
                               </label>
                             ))}
                           </div>
+                          {c.enabled && c.sessions.length === 0 && (
+                            <span className="text-amber-300">
+                              No session picked: will be saved as OFF
+                            </span>
+                          )}
                         </div>
                       );
                     })}

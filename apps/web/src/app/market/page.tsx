@@ -13,7 +13,6 @@ type Timeframe = "M1" | "M3" | "M5" | "M15" | "H1";
 
 const INSTRUMENTS = [
   { base: "XAUUSD", label: "Gold" },
-  { base: "XAGUSD", label: "Silver" },
   { base: "BTCUSD", label: "Bitcoin" },
 ] as const;
 
@@ -42,7 +41,7 @@ export default function MarketOverviewPage() {
   const [timeframe, setTimeframe] = useState<Timeframe>("M3");
   const [base, setBase] = useState<InstrumentBase>("XAUUSD");
 
-  // Broker symbols share a suffix per account type (e.g. XAUUSDc / XAGUSDc / BTCUSDc)
+  // Broker symbols share a suffix per account type (e.g. XAUUSDc / BTCUSDc)
   const defaultQuery = useQuery<MarketSummaryResponse>({
     queryKey: ["market-default"],
     queryFn: async () => {
