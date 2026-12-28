@@ -30,10 +30,14 @@ const InstrumentControlSchema = z
     enabled: z.boolean(),
     sessions: z
       .array(z.enum(TRADING_SESSIONS))
-      .min(1, "Pick at least one session (or switch the instrument off)")
       .transform((list) => TRADING_SESSIONS.filter((name) => list.includes(name))),
   })
-  .strict();
+  .strict()
+  // An instrument that is off needs no session
+  .refine((c) => !c.enabled || c.sessions.length > 0, {
+    message: "Pick at least one session (or switch the instrument off)",
+    path: ["sessions"],
+  });
 
 export const InstrumentControlsSchema = z
   .object({

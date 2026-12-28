@@ -280,7 +280,17 @@ describe("Phase 4 API: trading settings bounds & weekly loss limit manual reset"
       "ALL",
     ]);
 
-    // Unknown instrument, unknown session, or no session at all: rejected
+    // Switched off with no session picked: saved
+    const silverOff = await patch({
+      instruments: { SILVER: { enabled: false, sessions: [] } },
+    });
+    expect(silverOff.status).toBe(200);
+    expect(silverOff.body.settings.sessionWindows.instruments.SILVER).toEqual({
+      enabled: false,
+      sessions: [],
+    });
+
+    // Unknown instrument, unknown session, or switched on with no session: rejected
     expect((await patch({ instruments: { EURUSD: { enabled: true, sessions: ["ALL"] } } })).status).toBe(400);
     expect((await patch({ instruments: { GOLD: { enabled: true, sessions: ["MOON"] } } })).status).toBe(400);
     expect((await patch({ instruments: { GOLD: { enabled: true, sessions: [] } } })).status).toBe(400);

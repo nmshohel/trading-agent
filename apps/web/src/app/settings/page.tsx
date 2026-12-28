@@ -100,6 +100,9 @@ export default function SettingsPage() {
   const [boEnd, setBoEnd] = useState("");
   const [riskPatch, setRiskPatch] = useState<Partial<TradingSettings>>({});
   const [instDraft, setInstDraft] = useState<InstrumentControls | null>(null);
+  const [instSaving, setInstSaving] = useState(false);
+  // Shown beside the instruments Save button: the page-top message is off screen there
+  const [instMsg, setInstMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [adxDraft, setAdxDraft] = useState<Record<string, string>>({});
 
   const settingsQuery = useQuery<{ settings: TradingSettings | null }>({
@@ -157,31 +160,45 @@ export default function SettingsPage() {
   };
 
   const saveInstruments = async (csrfToken: string | null) => {
-    if (!csrfToken || !instDraft) return;
+    if (!csrfToken || !instDraft || instSaving) return;
     const empty = INSTRUMENTS.find(
-      ({ key }) => instDraft[key].sessions.length === 0,
+      ({ key }) => instDraft[key].enabled && instDraft[key].sessions.length === 0,
     );
     if (empty) {
-      setMsg(`${empty.label}: pick at least one session (or switch it OFF).`);
+      setInstMsg({
+        ok: false,
+        text: `${empty.label}: pick at least one session (or switch it OFF).`,
+      });
       return;
     }
-    setMsg(null);
-    const res = await fetch("/api/v1/settings/trading", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        "x-csrf-token": csrfToken,
-      },
-      credentials: "include",
-      body: JSON.stringify({ instruments: instDraft }),
-    });
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setMsg(data.error ?? "Failed to save instruments & sessions");
-    } else {
-      setMsg("Instruments & sessions saved & audited.");
+    setInstMsg(null);
+    setInstSaving(true);
+    try {
+      const res = await fetch("/api/v1/settings/trading", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "x-csrf-token": csrfToken,
+        },
+        credentials: "include",
+        body: JSON.stringify({ instruments: instDraft }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setInstMsg({
+          ok: false,
+          text: data.error ?? "Failed to save instruments & sessions",
+        });
+        return;
+      }
+      // Load the saved values before dropping the draft, so the old ones never flash back
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       setInstDraft(null);
-      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+      setInstMsg({ ok: true, text: "Instruments & sessions saved & audited." });
+    } catch {
+      setInstMsg({ ok: false, text: "Could not reach the server. Not saved." });
+    } finally {
+      setInstSaving(false);
     }
   };
 
@@ -586,8 +603,11 @@ export default function SettingsPage() {
 
             {s && (() => {
               const controls = instDraft ?? controlsFromSettings(s);
-              const update = (key: InstrumentKey, next: InstrumentControl) =>
+              const update = (key: InstrumentKey, next: InstrumentControl) => {
+                if (instSaving) return;
+                setInstMsg(null);
                 setInstDraft({ ...controls, [key]: next });
+              };
               const toggleSession = (key: InstrumentKey, session: SessionKey) => {
                 const current = controls[key];
                 const has = current.sessions.includes(session);
@@ -658,14 +678,24 @@ export default function SettingsPage() {
                       );
                     })}
                   </div>
-                  <button
-                    type="button"
-                    disabled={!csrfToken || !instDraft}
-                    onClick={() => void saveInstruments(csrfToken)}
-                    className="rounded-md bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
-                  >
-                    Save Instruments &amp; Sessions
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={!csrfToken || !instDraft || instSaving}
+                      onClick={() => void saveInstruments(csrfToken)}
+                      className="rounded-md bg-amber-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
+                    >
+                      {instSaving ? "Saving..." : <>Save Instruments &amp; Sessions</>}
+                    </button>
+                    {instMsg && (
+                      <span
+                        role="status"
+                        className={`text-xs ${instMsg.ok ? "text-emerald-300" : "text-rose-300"}`}
+                      >
+                        {instMsg.text}
+                      </span>
+                    )}
+                  </div>
                 </section>
               );
             })()}
