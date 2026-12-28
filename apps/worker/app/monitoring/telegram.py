@@ -195,9 +195,12 @@ class TelegramNotifier:
             reason = getattr(outcome, "reason", None)
             if reason:
                 text += f"\nReason: {_esc(reason)}"
+        strategy = getattr(outcome, "strategy_name", None)
+        if strategy:
+            text += f"\nStrategy: {_esc(strategy)}"
         self.send(text)
 
-    def position_closed(self, closed: ClosedPosition) -> None:
+    def position_closed(self, closed: ClosedPosition, *, strategy: str | None = None) -> None:
         icon = "💰" if closed.net_profit > 0 else ("🔻" if closed.net_profit < 0 else "➖")
         amount = f"{_fmt_money(closed.net_profit)} {closed.currency}".rstrip()
         lines = [
@@ -205,6 +208,8 @@ class TelegramNotifier:
             f"P/L: <b>{_esc(amount)}</b>",
             f"Open: {_esc(closed.open_price)}",
         ]
+        if strategy:
+            lines.insert(1, f"Strategy: {_esc(strategy)}")
         if closed.close_price is not None:
             lines.append(f"Close: {_esc(closed.close_price)}")
         if closed.opened_at is not None:
@@ -248,6 +253,7 @@ class ClosedPosition:
     currency: str = ""  # account currency (USD, USC, ...)
     opened_at: datetime | None = None  # UTC
     closed_at: datetime | None = None  # UTC
+    comment: str = ""  # MT5 order comment: identifies the proposal
 
 
 @dataclass(frozen=True)
@@ -257,6 +263,7 @@ class _Tracked:
     volume: float
     open_price: float
     open_epoch: int  # MT5 server time
+    comment: str
 
 
 class ClosedPositionWatcher:
@@ -287,6 +294,7 @@ class ClosedPositionWatcher:
                 volume=float(getattr(pos, "volume", 0.0)),
                 open_price=float(getattr(pos, "price_open", 0.0)),
                 open_epoch=int(getattr(pos, "time", 0)),
+                comment=str(getattr(pos, "comment", "") or ""),
             )
 
         previous = self._open
@@ -324,6 +332,7 @@ class ClosedPositionWatcher:
                     close_price=close_price,
                     net_profit=round(net, 2),
                     currency=currency,
+                    comment=info.comment,
                     opened_at=(
                         mt5_epoch_to_utc(info.open_epoch, server_offset_seconds)
                         if info.open_epoch > 0

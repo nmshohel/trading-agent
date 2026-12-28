@@ -106,7 +106,10 @@ class StrategyGuards:
             closed += int(ok)
             (logger.info if ok else logger.warning)(text)
             if notifier is not None:
-                notifier.error(f"guard:{ticket}:{ok}", text)
+                if ok:
+                    notifier.send(f"⏹️ {text}")
+                else:
+                    notifier.error(f"guard:{ticket}", text)
             api.send_event(
                 severity="INFO" if ok else "WARN",
                 message=text,

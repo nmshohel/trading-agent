@@ -321,7 +321,7 @@ def test_order_uses_the_strategys_own_risk(name: str, proposed: str, sent: float
             locks=ExecutionLockManager("redis://unused", redis_client=FakeRedis()),
             config=_cfg(), now_utc=datetime(2026, 11, 3, 13, 0, 2, tzinfo=UTC),
         )
-    assert out.ok
+    assert out.ok and out.strategy_name == name
     volume = fake.sent_requests[0]["volume"]
     assert volume == sent if sent is not None else volume > 0.05
 

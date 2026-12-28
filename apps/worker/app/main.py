@@ -853,7 +853,8 @@ def main(argv: list[str] | None = None) -> int:
                         for closed in close_watcher.poll(
                             client, server_offset_seconds=offset_seconds
                         ):
-                            notifier.position_closed(closed)
+                            trade = exit_tracker.lookup(closed.comment) or {}
+                            notifier.position_closed(closed, strategy=trade.get("strategy"))
                     except Exception as exc:
                         logger.warning(
                             "Closed-position watcher error",

@@ -57,6 +57,7 @@ class ExecutionOutcome(BaseModel):
     broker_deal_id: str | None = None
     broker_position_id: str | None = None
     reason: str | None = None
+    strategy_name: str | None = None
 
 
 def proposal_comment(proposal_id: str) -> str:
@@ -176,6 +177,7 @@ def execute_approved_proposal(
         )
         direction: Literal["BUY", "SELL"] = proposal["direction"]
         comment = proposal_comment(cmd.payload.proposalId)
+        strategy_name = str(proposal.get("strategyName") or "") or None
 
         def _fail_execution(reason: str, retcode: int | None = None) -> ExecutionOutcome:
             api.post_order_result(
@@ -199,7 +201,8 @@ def execute_approved_proposal(
                 }
             )
             return ExecutionOutcome(
-                ok=False, status="EXECUTION_FAILED", retcode=retcode, reason=reason
+                ok=False, status="EXECUTION_FAILED", retcode=retcode, reason=reason,
+                strategy_name=strategy_name,
             )
 
         # Step 5: Verify MT5 connection, Algo Trading, account identity & 3-way Live Dual-Lock
@@ -284,7 +287,7 @@ def execute_approved_proposal(
 
         # Step 7: Full deterministic risk & price-deviation revalidation, with the
         # strategy's own risk and reward/risk where it has them
-        limits = limits_for(str(proposal.get("strategyName") or ""))
+        limits = limits_for(strategy_name or "")
         risk_ctx = PreTradeRiskContext(
             account=account,
             symbol_specs=symbol_specs,
@@ -404,6 +407,7 @@ def execute_approved_proposal(
                     ok=True,
                     status="EXECUTED",
                     broker_position_id=found.get("brokerPositionId"),
+                    strategy_name=strategy_name,
                 )
 
             api.post_order_result(
@@ -423,7 +427,8 @@ def execute_approved_proposal(
                 }
             )
             return ExecutionOutcome(
-                ok=False, status="UNKNOWN", reason=f"order_send exception: {exc}"
+                ok=False, status="UNKNOWN", reason=f"order_send exception: {exc}",
+                strategy_name=strategy_name,
             )
 
         if send_res is None:
@@ -485,6 +490,7 @@ def execute_approved_proposal(
             broker_order_id=broker_order_id,
             broker_deal_id=broker_deal_id,
             broker_position_id=broker_position_id,
+            strategy_name=strategy_name,
         )
     finally:
         locks.release(cmd.payload.accountLogin, lock_token)

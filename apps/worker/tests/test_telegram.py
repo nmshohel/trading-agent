@@ -71,6 +71,13 @@ def test_execution_alert_skips_lock_busy() -> None:
         outcome=SimpleNamespace(ok=True, status="EXECUTED", broker_position_id="99"),
     )
     assert "Order filled: XAGUSDm" in sent[0]["body"]["text"]
+    assert "Strategy" not in sent[0]["body"]["text"]
+    for ok in (True, False):
+        n.execution_result(
+            symbol="XAUUSDm",
+            outcome=SimpleNamespace(ok=ok, status="X", strategy_name="Ema-Smart-Strategy"),
+        )
+        assert "Strategy: Ema-Smart-Strategy" in sent[-1]["body"]["text"]
 
 
 def test_transport_errors_are_swallowed() -> None:
@@ -135,6 +142,7 @@ def _pos(ticket: int, magic: int = 7, symbol: str = "XAUUSDm") -> SimpleNamespac
         volume=0.05,
         price_open=2650.0,
         time=_server_epoch(2026, 12, 25, 13, 5, 0),
+        comment=f"AGY:p{ticket}",
     )
 
 
@@ -168,7 +176,9 @@ def test_watcher_reports_bot_closures_with_net_profit() -> None:
     assert c.net_profit == 49.5
 
     sent: list[dict] = []
-    _notifier(sent).position_closed(c)
+    assert c.comment == "AGY:p1"
+    _notifier(sent).position_closed(c, strategy="Ema-20-Low-High")
+    assert "Strategy: Ema-20-Low-High" in sent[0]["body"]["text"]
     assert "P/L: <b>+49.50 USC</b>" in sent[0]["body"]["text"]
     text = sent[0]["body"]["text"]
     assert "Entry time: 2026-12-25 19:05:00 (BD time)" in text
