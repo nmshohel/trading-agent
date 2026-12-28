@@ -26,6 +26,8 @@ export interface PositionRecord {
   currencyScale?: number;
   brokerPositionId: string;
   symbol: string;
+  /** Strategy that opened it; null = opened by hand or not linked to a proposal. */
+  strategyName?: string | null;
   side: "BUY" | "SELL";
   volume: string;
   openPrice: string;

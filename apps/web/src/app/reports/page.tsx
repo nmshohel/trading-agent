@@ -2,8 +2,27 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/AppShell";
+import { StrategyBadge } from "@/components/StrategyBadge";
+
+interface StrategyRow {
+  strategyName: string;
+  symbol: string;
+  trades: number;
+  winRatePercent: number;
+  netPnl: string;
+  tradesWithR: number;
+  totalR: number;
+  averageR: number | null;
+  maxDrawdownR: number;
+  blocked: number;
+  blockedR: number | null;
+}
+
+const signed = (n: number) => `${n > 0 ? "+" : ""}${n}`;
+const tone = (n: number) => (n >= 0 ? "text-emerald-400" : "text-rose-400");
 
 interface PerformanceReport {
+  strategies?: StrategyRow[];
   accountCurrency: string;
   currencyScale: number;
   totalTrades: number;
@@ -99,6 +118,68 @@ export default function ReportsPage() {
               <span>Total Commission: {r.totalCommission}</span>
               <span>Total Swap: {r.totalSwap}</span>
             </div>
+
+            <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold">Strategy Comparison</h2>
+                <p className="text-xs text-slate-400">
+                  Compare by R: 1R is the amount a trade risked to its first stop,
+                  so strategies with different risk sizes are measured alike.
+                </p>
+              </div>
+              {(r.strategies ?? []).length === 0 ? (
+                <p className="text-xs text-slate-400">No closed trades yet.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">Strategy</th>
+                        <th className="px-3 py-2">Symbol</th>
+                        <th className="px-3 py-2">Trades</th>
+                        <th className="px-3 py-2">Win rate</th>
+                        <th className="px-3 py-2">Total R</th>
+                        <th className="px-3 py-2">Average R</th>
+                        <th className="px-3 py-2">Max DD (R)</th>
+                        <th className="px-3 py-2">Net P/L</th>
+                        <th className="px-3 py-2">Signals not traded</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {(r.strategies ?? []).map((s) => (
+                        <tr key={`${s.strategyName}|${s.symbol}`}>
+                          <td className="px-3 py-2">
+                            <StrategyBadge name={s.strategyName} />
+                          </td>
+                          <td className="px-3 py-2">{s.symbol}</td>
+                          <td className="px-3 py-2">{s.trades}</td>
+                          <td className="px-3 py-2">
+                            {s.trades > 0 ? `${s.winRatePercent}%` : "—"}
+                          </td>
+                          <td className={`px-3 py-2 font-bold ${tone(s.totalR)}`}>
+                            {s.tradesWithR > 0 ? signed(s.totalR) : "—"}
+                          </td>
+                          <td className="px-3 py-2">
+                            {s.averageR === null ? "—" : signed(s.averageR)}
+                          </td>
+                          <td className="px-3 py-2">
+                            {s.tradesWithR > 0 ? s.maxDrawdownR : "—"}
+                          </td>
+                          <td className={`px-3 py-2 ${tone(Number(s.netPnl))}`}>
+                            {s.netPnl} {r.accountCurrency}
+                          </td>
+                          <td className="px-3 py-2 text-slate-400">
+                            {s.blocked}
+                            {s.blockedR !== null &&
+                              ` (would be ${signed(s.blockedR)}R)`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
               <h2 className="text-sm font-semibold">Equity Curve Points</h2>

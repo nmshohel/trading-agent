@@ -1,7 +1,6 @@
 /**
- * The worker's strategies (priority order). Owner choice 2026-12-25: Ema-20-Low-High is
- * the only strategy; every other one was deleted from the code and the database.
- * Toggle it from the Settings page.
+ * The worker's strategies. Owner choice 2026-12-28: Ema-Smart-Strategy runs beside
+ * Ema-20-Low-High and has priority when both signal. Toggle them from the Settings page.
  */
 export const MULTI_SYMBOL_STRATEGIES: Array<{
   name: string;
@@ -38,6 +37,15 @@ export const MULTI_SYMBOL_STRATEGIES: Array<{
       maxSpreadToRisk: 0.25,
       targetRewardRisk: 10.0,
     },
+  },
+  {
+    // docs/ema20-smart-pullback-strategy-requirements.md. Its risk limits are fixed in the
+    // worker (app/risk/strategy_limits.py). Switched on by the owner 2026-12-28 (DEMO) to
+    // compare both live. 6-month replay to that day: Gold 3 trades, +2.9R; BTC 13, +7.8R.
+    name: "Ema-Smart-Strategy",
+    isActive: true,
+    timeframe: "M5",
+    parameters: { adxMin: 22, targetR: 2.0 },
   },
 ];
 

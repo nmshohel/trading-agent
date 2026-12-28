@@ -4,10 +4,12 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { XCircle } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { StrategyBadge } from "@/components/StrategyBadge";
 
 interface PositionItem {
   id: string;
   brokerPositionId: string;
+  strategyName?: string | null;
   symbol: string;
   side: "BUY" | "SELL";
   volume: string;
@@ -135,6 +137,11 @@ export default function OpenPositionsPage() {
                       <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                         {pos.isBotManaged ? "Bot-Managed" : "Manual MT5"}
                       </span>
+                      {pos.strategyName && (
+                        <span className="text-[11px]">
+                          <StrategyBadge name={pos.strategyName} />
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-4 text-xs font-mono text-slate-400">
                       <span>Open: {pos.openPrice}</span>

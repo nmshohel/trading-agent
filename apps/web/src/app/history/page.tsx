@@ -2,10 +2,12 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "@/components/AppShell";
+import { StrategyBadge } from "@/components/StrategyBadge";
 
 interface ClosedPosition {
   id: string;
   brokerPositionId: string;
+  strategyName?: string | null;
   symbol: string;
   side: "BUY" | "SELL";
   volume: string;
@@ -128,6 +130,7 @@ export default function TradeHistoryPage() {
                 <tr>
                   <th className="px-4 py-2.5">Ticket</th>
                   <th className="px-4 py-2.5">Instrument</th>
+                  <th className="px-4 py-2.5">Strategy</th>
                   <th className="px-4 py-2.5">Side</th>
                   <th className="px-4 py-2.5">Vol</th>
                   <th className="px-4 py-2.5">Entry (BD time)</th>
@@ -151,6 +154,9 @@ export default function TradeHistoryPage() {
                           {inst.label}
                         </span>{" "}
                         <span className="text-slate-500">{p.symbol}</span>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StrategyBadge name={p.strategyName} />
                       </td>
                       <td className="px-4 py-2.5">{p.side}</td>
                       <td className="px-4 py-2.5">{p.volume}</td>
@@ -185,7 +191,7 @@ export default function TradeHistoryPage() {
                 {(closedQuery.data?.positions ?? []).length === 0 && (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="px-4 py-6 text-center text-slate-500"
                     >
                       No closed trades yet.

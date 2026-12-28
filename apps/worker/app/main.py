@@ -25,6 +25,7 @@ from app.jobs.indicator_exit import (
 from app.jobs.market_scan import run_market_scan
 from app.jobs.position_sync import run_position_sync
 from app.jobs.proposal_expiry import run_proposal_expiry
+from app.jobs.strategy_guards import StrategyGuards, resolve_blocked_signals
 from app.market.candles import CandleSyncTracker, QuoteThrottler
 from app.market.features import parse_blackouts
 from app.market.instruments import (
@@ -54,8 +55,10 @@ from app.queue.locks import ExecutionLockManager
 from app.queue.pubsub import SseEventPublisher
 from app.queue.streams import TradingCommandStream
 from app.risk.exposure import OpenExposure, bot_exposures, correlated_blocked_directions
+from app.risk.strategy_limits import EMA_SMART, limit_reached, limits_for
 from app.strategy.base import BaseStrategy
 from app.strategy.ema_20_low_high import EMA_HISTORY_BARS
+from app.strategy.ema_smart import WINDOW
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
 
 logger = get_logger("trading_worker.main")
@@ -266,6 +269,15 @@ def run_multi_symbol_scan(
             else []
         )
 
+        wide_bars: dict[str, list[Any]] = (
+            {
+                tf: fetch_closed_candles(client, symbol, tf, count, offset_seconds)
+                for tf, count in WINDOW.items()
+            }
+            if any(r.get("name") == EMA_SMART for r in rows)
+            else {}
+        )
+
         cooldown_until = settings_cooldown
         last_trade = symbol_last_trade_at.get(symbol)
         if last_trade is not None and config.symbol_cooldown_minutes > 0:
@@ -276,10 +288,15 @@ def run_multi_symbol_scan(
         symbol_open = sum(1 for p in all_positions if str(getattr(p, "symbol", "")) == symbol)
         blocked = correlated_blocked_directions(symbol, exposures)
 
+        traded_by: str | None = None  # the strategy that took this symbol in this cycle
         for row in rows:
             strategy = _build_strategy_from_row(row, symbol_specs.digits)
             if strategy is None:
                 continue
+            limits = limits_for(strategy.name)
+            block_reason = "PRIORITY" if traded_by is not None else None
+            if block_reason is None and limits is not None:
+                block_reason = limit_reached(limits, runtime, str(row["id"]), symbol)
             try:
                 created = run_market_scan(
                     client=client,
@@ -295,11 +312,21 @@ def run_multi_symbol_scan(
                     m5_bars=m5_bars,
                     m3_bars=m3_bars,
                     m5_history_bars=m5_history,
+                    wide_bars=wide_bars if strategy.name == EMA_SMART else None,
+                    block_reason=block_reason,
                     now_utc=now,
                     kill_switch_active=bool(runtime.get("killSwitchActive", False)),
                     is_paused=bool(runtime.get("isPaused", False)),
-                    risk_percent=Decimal(str(settings.get("riskPercent", "0.25"))),
-                    min_reward_risk=Decimal(str(settings.get("minRewardRisk", "2.00"))),
+                    risk_percent=(
+                        limits.risk_percent
+                        if limits is not None
+                        else Decimal(str(settings.get("riskPercent", "0.25")))
+                    ),
+                    min_reward_risk=(
+                        limits.min_reward_risk
+                        if limits is not None
+                        else Decimal(str(settings.get("minRewardRisk", "2.00")))
+                    ),
                     max_spread=effective_max_spread(
                         profile, Decimal(str(settings.get("maxSpread", "0.50")))
                     ),
@@ -344,8 +371,10 @@ def run_multi_symbol_scan(
                     if key:
                         scanned_dedup_keys.add(str(key))
                 symbol_last_trade_at[symbol] = now
-                if exit_tracker is not None and strategy.name in EXIT_RULE_STRATEGIES:
-                    # Its exit is an indicator rule: remember the trade for the exit job
+                if exit_tracker is not None and (
+                    strategy.name in EXIT_RULE_STRATEGIES or limits is not None
+                ):
+                    # Remember whose trade it is for the exit and guard jobs
                     exit_tracker.track(
                         proposal_id=str(proposal.get("id")),
                         strategy=strategy.name,
@@ -383,7 +412,8 @@ def run_multi_symbol_scan(
                         }
                     },
                 )
-                break  # one proposal per symbol per cycle
+                # One trade per symbol per cycle; a later strategy's signal is recorded only
+                traded_by = strategy.name
 
     logger.info(
         "Multi-symbol scan completed",
@@ -685,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
         exit_tracker = IndicatorExitTracker()
         exit_checked: dict[int, datetime] = {}
         exit_attempts: dict[tuple[int, datetime], int] = {}
+        guards = StrategyGuards()
+        last_setup_results = time.monotonic()
         broker_account_id: str | None = None
         offset_seconds = 0
         symbols: list[str] = [config.mt5_symbol]
@@ -746,6 +778,27 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception as exc:
                         logger.warning(
                             "Indicator exit job error",
+                            extra={"extra_data": {"error": str(exc)}},
+                        )
+
+                    try:
+                        guards.run(
+                            client=client,
+                            api=api,
+                            config=config,
+                            locks=locks,
+                            tracker=exit_tracker,
+                            offset_seconds=offset_seconds,
+                            notifier=notifier,
+                        )
+                        if now - last_setup_results >= 600.0:
+                            last_setup_results = now
+                            resolve_blocked_signals(
+                                client=client, api=api, offset_seconds=offset_seconds
+                            )
+                    except Exception as exc:
+                        logger.warning(
+                            "Strategy guard job error",
                             extra={"extra_data": {"error": str(exc)}},
                         )
 

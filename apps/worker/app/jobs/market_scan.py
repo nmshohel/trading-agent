@@ -6,17 +6,63 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import httpx
+
 from app.ai.client import AiAnalyzer
 from app.api_client import WorkerApiClient
 from app.market.features import BlackoutWindowSpec
+from app.monitoring.logging import get_logger
 from app.mt5.account import VerifiedAccount
 from app.mt5.client import MT5Client
 from app.mt5.market_data import CandleBar, LiveQuote
 from app.mt5.symbols import VerifiedSymbolSpecs
 from app.risk.limits import RiskSnapshotState
+from app.risk.strategy_limits import limits_for
 from app.risk.validator import PreTradeRiskContext, validate_pre_trade
 from app.strategy.base import BaseStrategy
-from app.strategy.signal import StrategyContext
+from app.strategy.signal import SetupCandidate, StrategyContext
+
+logger = get_logger("trading_worker.market_scan")
+# Conditions that may pass a moment later: the setup stays available
+TRANSIENT_CODES = {"STALE_QUOTE", "SPREAD_EXCEEDED", "MT5_DISCONNECTED"}
+
+
+def record_setup(
+    api: WorkerApiClient,
+    candidate: SetupCandidate,
+    *,
+    spread: Decimal,
+    state: str,
+    reasons: list[str],
+    proposal_id: str | None = None,
+) -> None:
+    """Store what became of a signal. Bookkeeping only: a failure never stops trading."""
+    try:
+        api.record_setup(
+            {
+                "setupKey": candidate.dedup_key,
+                "strategyId": candidate.strategy_id,
+                "symbol": candidate.symbol,
+                "direction": candidate.direction,
+                "timeframe": candidate.timeframe,
+                "state": state,
+                "reasonCodes": reasons,
+                "signalCandleTime": candidate.candle_time.astimezone(UTC)
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "entry": str(candidate.entry_reference),
+                "stopLoss": str(candidate.stop_loss),
+                "takeProfit": str(candidate.take_profit),
+                "spread": str(spread),
+                "evidence": candidate.indicators,
+                "proposalId": proposal_id,
+            }
+        )
+    except Exception as exc:
+        logger.warning(
+            "Signal record not saved",
+            extra={"extra_data": {"setupKey": candidate.dedup_key, "error": str(exc)}},
+        )
 
 
 def run_market_scan(
@@ -35,6 +81,8 @@ def run_market_scan(
     m5_bars: list[CandleBar] | None = None,
     m3_bars: list[CandleBar] | None = None,
     m5_history_bars: list[CandleBar] | None = None,
+    wide_bars: dict[str, list[CandleBar]] | None = None,
+    block_reason: str | None = None,
     kill_switch_active: bool = False,
     is_paused: bool = False,
     risk_percent: Decimal = Decimal("0.25"),
@@ -63,7 +111,10 @@ def run_market_scan(
     daily_risk: RiskSnapshotState | None = None,
     weekly_risk: RiskSnapshotState | None = None,
 ) -> dict[str, Any] | None:
-    """Evaluate closed candles and submit a validated proposal if all gates pass."""
+    """Evaluate closed candles and submit a validated proposal if all gates pass.
+
+    With `block_reason` a signal is only recorded, never traded.
+    """
     if kill_switch_active or is_paused:
         return None
 
@@ -74,6 +125,7 @@ def run_market_scan(
         m5_bars=m5_bars or [],
         m3_bars=m3_bars or [],
         m5_history_bars=m5_history_bars or [],
+        wide_bars=wide_bars or {},
         current_bid=quote.bid,
         current_ask=quote.ask,
         max_spread=max_spread,
@@ -88,8 +140,28 @@ def run_market_scan(
     )
     if allowed_sessions is not None:
         strat_ctx.allowed_sessions = list(allowed_sessions)
-    candidate = strategy.evaluate(strat_ctx)
+    try:
+        candidate = strategy.evaluate(strat_ctx)
+    except Exception as exc:
+        if limits_for(strategy.name) is None:
+            raise
+        # A fault in this strategy must not stop the scan of the others
+        logger.error(
+            "Strategy evaluation failed",
+            extra={"extra_data": {"strategy": strategy.name, "error": str(exc)}},
+        )
+        return None
     if candidate is None:
+        return None
+
+    def blocked_by(codes: list[str]) -> None:
+        record_setup(api, candidate, spread=quote.spread, state="BLOCKED", reasons=codes)
+        # Strategies with their own limits trade a setup once: blocked means used up
+        if limits_for(candidate.strategy_name) is not None and existing_dedup_keys is not None:
+            existing_dedup_keys.add(candidate.dedup_key)
+
+    if block_reason is not None:
+        blocked_by([block_reason])
         return None
 
     if blocked_directions and candidate.direction in blocked_directions:
@@ -101,6 +173,7 @@ def run_market_scan(
             ),
             metadata={"dedupKey": candidate.dedup_key, "symbol": candidate.symbol},
         )
+        blocked_by(["CORRELATED_EXPOSURE"])
         return None
 
     risk_ctx = PreTradeRiskContext(
@@ -149,6 +222,8 @@ def run_market_scan(
                 "reasons": risk_result.rejection_reasons,
             },
         )
+        if not TRANSIENT_CODES & set(risk_result.rejection_codes):
+            blocked_by(risk_result.rejection_codes)
         return None
 
     ai_outcome = ai_analyzer.analyze_candidate(
@@ -195,7 +270,17 @@ def run_market_scan(
         "status": ai_outcome.target_proposal_status,
         "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
     }
-    result = api.create_proposal(payload)
+    try:
+        result = api.create_proposal(payload)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 409 and "dedupKey" not in exc.response.text:
+            blocked_by(["ACCOUNT_LIMIT"])  # daily trades or pending proposals
+        raise
+    if isinstance(result, dict) and limits_for(candidate.strategy_name) is not None:
+        record_setup(
+            api, candidate, spread=quote.spread, state="SUBMITTED", reasons=[],
+            proposal_id=str((result.get("proposal") or {}).get("id") or "") or None,
+        )
     poi_key = candidate.indicators.get("setupKey") or candidate.indicators.get("poiKey")
     if isinstance(result, dict):
         if poi_key:

@@ -268,4 +268,53 @@ describe("Phase 1 API: internal worker endpoints, account sync & health", () => 
     expect(evtRes.status).toBe(201);
     expect(evtRes.body.id).toBeTruthy();
   });
+
+  it("records a strategy signal, lists it and takes its result once", async () => {
+    const setups: { id: string; key: string; r: string | null }[] = [];
+    const repo = {
+      async recordStrategySetup(p: { setupKey: string }) {
+        const old = setups.find((s) => s.key === p.setupKey);
+        if (old) return { id: old.id };
+        setups.push({ id: `set_${setups.length + 1}`, key: p.setupKey, r: null });
+        return { id: `set_${setups.length}` };
+      },
+      async listUnresolvedSetups() {
+        return setups.filter((s) => s.r === null);
+      },
+      async setStrategySetupResult(id: string, r: string) {
+        const s = setups.find((x) => x.id === id && x.r === null);
+        if (s) s.r = r;
+        return Boolean(s);
+      },
+    } as unknown as InternalWorkerRepository;
+    const app = createApp({ config: testConfig, internalRepo: repo });
+    const auth = { Authorization: `Bearer ${testConfig.WORKER_AUTH_TOKEN}` };
+    const base = "/api/internal/v1/strategy-setups";
+    const body = {
+      setupKey: "k1",
+      strategyId: "s1",
+      symbol: "XAUUSDm",
+      direction: "BUY",
+      timeframe: "M5",
+      state: "BLOCKED",
+      reasonCodes: ["PRIORITY"],
+      signalCandleTime: "2026-12-28T10:00:00Z",
+      entry: "100",
+      stopLoss: "98",
+      takeProfit: "104",
+      spread: "0.2",
+    };
+    expect((await request(app).post(base).send(body)).status).toBe(401);
+    for (let i = 0; i < 2; i++) {
+      const res = await request(app).post(base).set(auth).send(body);
+      expect(res.status).toBe(201);
+      expect(res.body.id).toBe("set_1");
+    }
+    const list = await request(app).get(`${base}/unresolved?strategy=x`).set(auth);
+    expect(list.body.setups).toHaveLength(1);
+    const done = () =>
+      request(app).post(`${base}/set_1/result`).set(auth).send({ hypotheticalR: "-1.000" });
+    expect((await done()).status).toBe(200);
+    expect((await done()).status).toBe(404);
+  });
 });

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.strategy.base import BaseStrategy
 from app.strategy.ema_20_low_high import Ema20LowHighStrategy
+from app.strategy.ema_smart import EmaSmartStrategy
 
 # DB parameter (camelCase) -> constructor kwarg (snake_case) for shared knobs
 _COMMON_PARAMS: dict[str, str] = {
@@ -34,6 +35,7 @@ _SPECIFIC_PARAMS: dict[str, dict[str, str]] = {
 }
 
 STRATEGY_CLASSES: dict[str, Callable[..., BaseStrategy]] = {
+    "Ema-Smart-Strategy": EmaSmartStrategy,  # has priority over the other (owner)
     "Ema-20-Low-High": Ema20LowHighStrategy,
 }
 
@@ -53,6 +55,11 @@ def build_multi_symbol_strategy(
     if cls is None:
         return None
     params = parameters or {}
+    if cls is EmaSmartStrategy:
+        return EmaSmartStrategy(
+            strategy_id=strategy_id or name, version=version, price_digits=price_digits,
+            raw_parameters=params,
+        )
     mapping = {**_COMMON_PARAMS, **_SPECIFIC_PARAMS.get(name, {})}
     kwargs: dict[str, Any] = {
         snake: params[camel] for camel, snake in mapping.items() if camel in params

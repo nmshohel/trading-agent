@@ -81,6 +81,31 @@ class WorkerApiClient:
         res.raise_for_status()
         return res.json()
 
+    def record_setup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Store a signal's fate; a repeated `setupKey` keeps the first record."""
+        res = self._client.post(
+            "/api/internal/v1/strategy-setups", json=payload, headers=self._headers
+        )
+        res.raise_for_status()
+        return res.json()
+
+    def get_unresolved_setups(self, strategy: str) -> list[dict[str, Any]]:
+        res = self._client.get(
+            "/api/internal/v1/strategy-setups/unresolved",
+            params={"strategy": strategy},
+            headers=self._headers,
+        )
+        res.raise_for_status()
+        return list(res.json()["setups"])
+
+    def set_setup_result(self, setup_id: str, result_r: str) -> None:
+        res = self._client.post(
+            f"/api/internal/v1/strategy-setups/{setup_id}/result",
+            json={"hypotheticalR": result_r},
+            headers=self._headers,
+        )
+        res.raise_for_status()
+
     def expire_proposals(self) -> dict[str, Any]:
         res = self._client.post(
             "/api/internal/v1/proposals/expire", headers=self._headers

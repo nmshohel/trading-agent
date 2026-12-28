@@ -12,6 +12,15 @@ import { prisma } from "./lib/prisma.js";
 import { createRedisClient, redis } from "./lib/redis.js";
 import { SseHub } from "./lib/sseHub.js";
 import {
+  computeStrategyStats,
+  POSITION_STRATEGY_INCLUDE,
+  tradeR,
+  utcStartOfWeek,
+  type BlockedSignals,
+  type OpeningOrder,
+  type StrategyStats,
+} from "./lib/strategyStats.js";
+import {
   createAuthMiddleware,
   type AuthStore,
 } from "./middleware/auth.js";
@@ -256,6 +265,30 @@ async function countTodayTradesBySymbol(
   return counts;
 }
 
+/** Undefined on failure: strategies with own limits then stop, the others keep trading. */
+async function loadStrategyStats(
+  brokerAccountId: string,
+  strategyIds: string[],
+  now: Date,
+): Promise<Record<string, StrategyStats> | undefined> {
+  try {
+    const positions = await prisma.position.findMany({
+      where: {
+        brokerAccountId,
+        OR: [
+          { status: { in: ["OPEN", "CLOSING"] } },
+          { closedAt: { gte: utcStartOfWeek(now) } },
+        ],
+      },
+      include: POSITION_STRATEGY_INCLUDE,
+    });
+    return computeStrategyStats(strategyIds, positions, now);
+  } catch (err) {
+    logger.warn({ err }, "Strategy statistics unavailable");
+    return undefined;
+  }
+}
+
 function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
   return {
     async getRuntimeState() {
@@ -292,6 +325,10 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
         ]);
       }
 
+      const strategyStats = account
+        ? await loadStrategyStats(account.id, strategies.map((s) => s.id), now)
+        : undefined;
+
       let redisKillSwitch = false;
       try {
         await ensureRedisConnected();
@@ -307,6 +344,7 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
         isPaused: Boolean(settings?.isPaused),
         dailyTradesCount,
         dailyTradesBySymbol,
+        strategyStats,
         maxDailyTrades: settings?.maxDailyTrades ?? 5,
         settings,
         strategies,
@@ -756,6 +794,7 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
             take: 1,
             select: { comment: true },
           },
+          strategy: { select: { name: true, version: true } },
         },
       });
       return {
@@ -763,6 +802,9 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
         proposal: p
           ? {
               id: p.id,
+              strategyId: p.strategyId,
+              strategyName: p.strategy.name,
+              strategyVersion: p.strategy.version,
               status: p.status,
               symbol: p.symbol,
               direction: p.direction,
@@ -985,6 +1027,53 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
         });
       }
       return { syncedCount: payload.positions.length };
+    },
+
+    async recordStrategySetup(payload) {
+      const { proposalId, evidence, signalCandleTime, ...rest } = payload;
+      return prisma.strategySetup.upsert({
+        where: { setupKey: payload.setupKey },
+        update: {},
+        create: {
+          ...rest,
+          signalCandleTime: new Date(signalCandleTime),
+          evidence: evidence as Prisma.InputJsonValue,
+          proposalId: proposalId ?? null,
+        },
+        select: { id: true },
+      });
+    },
+
+    async listUnresolvedSetups(strategyName) {
+      const rows = await prisma.strategySetup.findMany({
+        where: {
+          strategy: { name: strategyName },
+          state: "BLOCKED",
+          resolvedAt: null,
+          // The worker looks back about ten days of M5 candles
+          signalCandleTime: { gte: new Date(Date.now() - 10 * 86_400_000) },
+        },
+        orderBy: { signalCandleTime: "asc" },
+        take: 50,
+      });
+      return rows.map((r) => ({
+        id: r.id,
+        symbol: r.symbol,
+        direction: r.direction,
+        signalCandleTime: r.signalCandleTime.toISOString(),
+        entry: r.entry.toString(),
+        stopLoss: r.stopLoss.toString(),
+        takeProfit: r.takeProfit.toString(),
+        spread: r.spread.toString(),
+      }));
+    },
+
+    async setStrategySetupResult(id, hypotheticalR) {
+      const updated = await prisma.strategySetup.updateMany({
+        where: { id, state: "BLOCKED", resolvedAt: null },
+        data: { hypotheticalR, resolvedAt: new Date() },
+      });
+      return updated.count > 0;
     },
 
     async createSystemEvent(payload) {
@@ -2042,6 +2131,7 @@ function serializePosition(p: {
     accountCurrency: string;
     currencyScale: number;
   };
+  orders?: OpeningOrder[];
 }): PositionRecord {
   return {
     id: p.id,
@@ -2051,6 +2141,7 @@ function serializePosition(p: {
     currencyScale: p.brokerAccount?.currencyScale,
     brokerPositionId: p.brokerPositionId,
     symbol: p.symbol,
+    strategyName: p.orders?.[0]?.proposal?.strategy.name ?? null,
     side: p.side,
     volume: p.volume.toString(),
     openPrice: p.openPrice.toString(),
@@ -2081,6 +2172,7 @@ function createPrismaPositionsRepo(
           brokerAccount: {
             select: { login: true, accountCurrency: true, currencyScale: true },
           },
+          ...POSITION_STRATEGY_INCLUDE,
         },
         orderBy: { openedAt: "desc" },
         take: limit,
@@ -2191,6 +2283,36 @@ function createPrismaPositionsRepo(
       await internalRepo.publishSseEvent(event);
     },
   };
+}
+
+/** Signals per strategy and symbol that were not traded; empty when unavailable. */
+async function loadBlockedSignals(from?: Date, to?: Date): Promise<BlockedSignals[]> {
+  try {
+    const [groups, strategies] = await Promise.all([
+      prisma.strategySetup.groupBy({
+        by: ["strategyId", "symbol"],
+        where: {
+          state: "BLOCKED",
+          ...(from || to
+            ? { signalCandleTime: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } }
+            : {}),
+        },
+        _count: { _all: true },
+        _sum: { hypotheticalR: true },
+      }),
+      prisma.strategy.findMany({ select: { id: true, name: true } }),
+    ]);
+    const names = new Map(strategies.map((s) => [s.id, s.name]));
+    return groups.map((g) => ({
+      strategyName: names.get(g.strategyId) ?? g.strategyId,
+      symbol: g.symbol,
+      blocked: g._count._all,
+      blockedR: g._sum.hypotheticalR === null ? null : Number(g._sum.hypotheticalR),
+    }));
+  } catch (err) {
+    logger.warn({ err }, "Blocked signals unavailable");
+    return [];
+  }
 }
 
 function createPrismaDashboardRepo(): DashboardAndReportsRepository {
@@ -2324,8 +2446,11 @@ function createPrismaDashboardRepo(): DashboardAndReportsRepository {
             : {}),
         },
         orderBy: { closedAt: "asc" },
+        include: POSITION_STRATEGY_INCLUDE,
       });
+      const blockedSignals = await loadBlockedSignals(from, to);
       return {
+        blockedSignals,
         accountCurrency: account?.accountCurrency ?? "USC",
         currencyScale: account?.currencyScale ?? 100,
         trades: rows.map((r) => ({
@@ -2337,6 +2462,13 @@ function createPrismaDashboardRepo(): DashboardAndReportsRepository {
           commission: r.commission.toString(),
           swap: r.swap.toString(),
           closedAt: (r.closedAt ?? r.updatedAt).toISOString(),
+          strategyName: r.orders[0]?.proposal?.strategy.name ?? null,
+          r: tradeR({
+            side: r.side,
+            openPrice: r.openPrice,
+            closePrice: r.closePrice,
+            initialStop: r.orders[0]?.stopLoss,
+          }),
         })),
       };
     },

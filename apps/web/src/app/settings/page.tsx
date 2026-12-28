@@ -75,6 +75,13 @@ interface StrategyItem {
 const ADX_FILTER_STRATEGIES = new Set(["Ema-20-Low-High"]);
 const DEFAULT_ADX_MIN = 15;
 
+const STRATEGY_NOTES: Record<string, string> = {
+  "Ema-Smart-Strategy":
+    "H4 + H1 trend, M15 pullback and liquidity sweep, M5 structure break. Risks 0.25% per trade with TP at 2R, at most 3 trades a day per instrument. Goes first when both strategies signal together.",
+  "Ema-20-Low-High":
+    "Breakout of the EMA20 high/low channel with the M15 trend (Gold on M15, Bitcoin on M5). Uses the risk settings above.",
+};
+
 function adxMinOf(st: StrategyItem): number {
   const raw = Number(st.parameters?.m15AdxMin ?? 0);
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
@@ -223,7 +230,8 @@ export default function SettingsPage() {
 
   const toggleStrategy = async (s: StrategyItem, csrfToken: string | null) => {
     if (!csrfToken) return;
-    await fetch(`/api/v1/strategies/${s.id}`, {
+    setMsg(null);
+    const res = await fetch(`/api/v1/strategies/${s.id}`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -232,6 +240,11 @@ export default function SettingsPage() {
       credentials: "include",
       body: JSON.stringify({ isActive: !s.isActive }),
     });
+    setMsg(
+      res.ok
+        ? `${s.name} is now ${s.isActive ? "OFF" : "ON"}.`
+        : `Could not switch ${s.name}. Please try again.`,
+    );
     void queryClient.invalidateQueries({ queryKey: ["strategies"] });
   };
 
@@ -728,7 +741,13 @@ export default function SettingsPage() {
             </section>
 
             <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
-              <h2 className="text-sm font-semibold">Strategies</h2>
+              <div>
+                <h2 className="text-sm font-semibold">Strategies</h2>
+                <p className="text-xs text-slate-400">
+                  Switch each strategy on or off. OFF stops new trades only; open trades
+                  are still managed to their exit.
+                </p>
+              </div>
               <div className="space-y-2">
                 {(strategiesQuery.data?.strategies ?? []).map((st) => {
                   const adxMin = adxMinOf(st);
@@ -740,24 +759,30 @@ export default function SettingsPage() {
                       key={st.id}
                       className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs space-y-2"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-4">
                         <div>
                           <span className="font-semibold">
                             {st.name} v{st.version}
                           </span>{" "}
                           <span className="text-slate-400">({st.timeframe})</span>
+                          {STRATEGY_NOTES[st.name] && (
+                            <p className="mt-1 text-slate-400">{STRATEGY_NOTES[st.name]}</p>
+                          )}
                         </div>
                         <button
                           type="button"
                           disabled={!csrfToken}
+                          role="switch"
+                          aria-checked={st.isActive}
+                          aria-label={st.name}
                           onClick={() => void toggleStrategy(st, csrfToken)}
-                          className={`rounded px-3 py-1 font-semibold ${
+                          className={`w-16 shrink-0 rounded px-3 py-1 font-semibold ${
                             st.isActive
                               ? "bg-emerald-500/20 text-emerald-300"
                               : "bg-slate-800 text-slate-400"
                           }`}
                         >
-                          {st.isActive ? "Active" : "Disabled"}
+                          {st.isActive ? "ON" : "OFF"}
                         </button>
                       </div>
                       {ADX_FILTER_STRATEGIES.has(st.name) && (

@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
+import { compareStrategies, type BlockedSignals } from "../lib/strategyStats.js";
 
 const ReportsQuerySchema = z.object({
   from: z.string().datetime().optional(),
@@ -67,6 +68,9 @@ export interface ClosedTradeForReport {
   commission: string;
   swap: string;
   closedAt: string;
+  strategyName?: string | null;
+  /** Result in R; null when the initial stop is not known. */
+  r?: number | null;
 }
 
 export interface AuditLogItem {
@@ -90,6 +94,7 @@ export interface DashboardAndReportsRepository {
     accountCurrency: string;
     currencyScale: number;
     trades: ClosedTradeForReport[];
+    blockedSignals?: BlockedSignals[];
   }>;
   listAuditLogs(input: {
     action?: string;
@@ -202,7 +207,7 @@ export function createDashboardRouter(opts: {
     async (req, res, next) => {
       try {
         const q = ReportsQuerySchema.parse(req.query);
-        const { trades, accountCurrency, currencyScale } =
+        const { trades, accountCurrency, currencyScale, blockedSignals } =
           await opts.repo.getClosedTradesForReport({
             from: q.from ? new Date(q.from) : undefined,
             to: q.to ? new Date(q.to) : undefined,
@@ -212,7 +217,16 @@ export function createDashboardRouter(opts: {
           accountCurrency,
           currencyScale,
         );
-        res.status(200).json({ report });
+        const strategies = compareStrategies(
+          trades.map((t) => ({
+            symbol: t.symbol,
+            net: Number(t.profit) + Number(t.commission) + Number(t.swap),
+            strategyName: t.strategyName ?? null,
+            r: t.r ?? null,
+          })),
+          blockedSignals,
+        );
+        res.status(200).json({ report: { ...report, strategies } });
       } catch (err) {
         next(err);
       }

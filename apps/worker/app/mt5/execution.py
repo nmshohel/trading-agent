@@ -28,6 +28,7 @@ from app.mt5.symbols import SymbolVerificationError, verify_symbol
 from app.queue.locks import ExecutionLockManager
 from app.queue.streams import ClosePositionCommand, ExecuteProposalCommand
 from app.risk.limits import RiskSnapshotState
+from app.risk.strategy_limits import limits_for
 from app.risk.validator import PreTradeRiskContext, validate_pre_trade
 
 # Official MetaTrader5 trading constants
@@ -281,7 +282,9 @@ def execute_approved_proposal(
             int((runtime.get("dailyTradesBySymbol") or {}).get(symbol_specs.symbol, 0)) - 1,
         )
 
-        # Step 7: Full deterministic risk & price-deviation revalidation
+        # Step 7: Full deterministic risk & price-deviation revalidation, with the
+        # strategy's own risk and reward/risk where it has them
+        limits = limits_for(str(proposal.get("strategyName") or ""))
         risk_ctx = PreTradeRiskContext(
             account=account,
             symbol_specs=symbol_specs,
@@ -293,8 +296,16 @@ def execute_approved_proposal(
             now_utc=now,
             kill_switch_active=locks.is_kill_switch_active(),
             is_paused=bool(runtime.get("isPaused", False)),
-            risk_percent=Decimal(str(settings.get("riskPercent", "0.25"))),
-            min_reward_risk=Decimal(str(settings.get("minRewardRisk", "2.00"))),
+            risk_percent=(
+                limits.risk_percent
+                if limits is not None
+                else Decimal(str(settings.get("riskPercent", "0.25")))
+            ),
+            min_reward_risk=(
+                limits.min_reward_risk
+                if limits is not None
+                else Decimal(str(settings.get("minRewardRisk", "2.00")))
+            ),
             max_spread=effective_max_spread(
                 profile, Decimal(str(settings.get("maxSpread", "0.50")))
             ),
@@ -322,6 +333,10 @@ def execute_approved_proposal(
                 "Pre-execution revalidation failed: "
                 + "; ".join(risk_res.rejection_reasons)
             )
+
+        if limits is not None:
+            # Never more than the volume the proposal was approved with
+            risk_res.volume = min(risk_res.volume, Decimal(str(proposal["volume"])))
 
         # Step 8: Build TRADE_ACTION_DEAL with dynamic filling_mode, magic, comment & mandatory SL
         live_price = quote.ask if direction == "BUY" else quote.bid

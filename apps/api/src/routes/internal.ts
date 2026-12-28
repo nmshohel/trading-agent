@@ -207,7 +207,34 @@ export const PositionsSyncPayloadSchema = z.object({
 
 export type PositionsSyncPayload = z.infer<typeof PositionsSyncPayloadSchema>;
 
+export const StrategySetupPayloadSchema = z.object({
+  setupKey: z.string().min(1),
+  strategyId: z.string().min(1),
+  symbol: z.string().min(1),
+  direction: z.enum(["BUY", "SELL"]),
+  timeframe: z.string().min(1),
+  state: z.enum(["SUBMITTED", "BLOCKED"]),
+  reasonCodes: z.array(z.string()).default([]),
+  signalCandleTime: z.string().datetime({ offset: true }),
+  entry: z.string().min(1),
+  stopLoss: z.string().min(1),
+  takeProfit: z.string().min(1),
+  spread: z.string().min(1),
+  evidence: z.record(z.unknown()).default({}),
+  proposalId: z.string().nullable().optional(),
+});
+
+export type StrategySetupPayload = z.infer<typeof StrategySetupPayloadSchema>;
+
+export const StrategySetupResultSchema = z.object({
+  hypotheticalR: z.string().regex(/^-?\d+(\.\d+)?$/),
+});
+
 export interface InternalWorkerRepository {
+  /** Keeps the first record of a `setupKey`. */
+  recordStrategySetup?(payload: StrategySetupPayload): Promise<{ id: string }>;
+  listUnresolvedSetups?(strategyName: string): Promise<Record<string, unknown>[]>;
+  setStrategySetupResult?(id: string, hypotheticalR: string): Promise<boolean>;
   getRuntimeState(): Promise<Record<string, unknown>>;
   findBrokerAccount(
     login: string,
@@ -585,6 +612,60 @@ export function createInternalRouter(opts: {
       next(err);
     }
   });
+
+  router.post("/api/internal/v1/strategy-setups", async (req, res, next) => {
+    try {
+      const payload = StrategySetupPayloadSchema.parse(req.body);
+      if (!opts.repo.recordStrategySetup) {
+        res.status(501).json({ error: "Strategy setups not configured" });
+        return;
+      }
+      const saved = await opts.repo.recordStrategySetup(payload);
+      res.status(201).json({ id: saved.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get(
+    "/api/internal/v1/strategy-setups/unresolved",
+    async (req, res, next) => {
+      try {
+        const strategy = z.string().min(1).parse(req.query.strategy);
+        if (!opts.repo.listUnresolvedSetups) {
+          res.status(501).json({ error: "Strategy setups not configured" });
+          return;
+        }
+        res.status(200).json({ setups: await opts.repo.listUnresolvedSetups(strategy) });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    "/api/internal/v1/strategy-setups/:id/result",
+    async (req, res, next) => {
+      try {
+        const { hypotheticalR } = StrategySetupResultSchema.parse(req.body);
+        if (!opts.repo.setStrategySetupResult) {
+          res.status(501).json({ error: "Strategy setups not configured" });
+          return;
+        }
+        const found = await opts.repo.setStrategySetupResult(
+          String(req.params.id),
+          hypotheticalR,
+        );
+        if (!found) {
+          res.status(404).json({ error: "No unresolved setup with this id" });
+          return;
+        }
+        res.status(200).json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.post("/api/internal/v1/events", async (req, res, next) => {
     try {

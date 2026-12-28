@@ -85,6 +85,11 @@ enum PositionStatus {
   UNKNOWN
 }
 
+enum StrategySetupState {
+  SUBMITTED
+  BLOCKED
+}
+
 enum EventSeverity {
   INFO
   WARN
@@ -198,9 +203,37 @@ model Strategy {
   updatedAt  DateTime @updatedAt
 
   proposals TradeProposal[]
+  setups    StrategySetup[]
 
   @@unique([name, version])
   @@index([isActive])
+}
+
+/// What became of a strategy's signal: sent as a proposal, or blocked and why.
+model StrategySetup {
+  id               String             @id @default(cuid())
+  setupKey         String             @unique
+  strategyId       String
+  symbol           String
+  timeframe        String
+  direction        TradeDirection
+  state            StrategySetupState
+  reasonCodes      String[]
+  signalCandleTime DateTime
+  entry            Decimal            @db.Decimal(18, 5)
+  stopLoss         Decimal            @db.Decimal(18, 5)
+  takeProfit       Decimal            @db.Decimal(18, 5)
+  spread           Decimal            @db.Decimal(12, 5)
+  evidence         Json
+  proposalId       String?
+  /// Result a blocked signal would have had, in R
+  hypotheticalR    Decimal?           @db.Decimal(10, 3)
+  resolvedAt       DateTime?
+  createdAt        DateTime           @default(now())
+
+  strategy Strategy @relation(fields: [strategyId], references: [id], onDelete: Restrict)
+
+  @@index([strategyId, state, signalCandleTime])
 }
 
 model BlackoutWindow {

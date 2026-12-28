@@ -21,9 +21,10 @@ TIMEFRAME_MAP: dict[str, int] = {
     "M5": 5,
     "M15": 15,
     "H1": 16385,
+    "H4": 16388,
 }
 
-SupportedTimeframe = Literal["M1", "M3", "M5", "M15", "H1"]
+SupportedTimeframe = Literal["M1", "M3", "M5", "M15", "H1", "H4"]
 
 
 class LiveQuote(BaseModel):

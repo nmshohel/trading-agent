@@ -124,7 +124,7 @@ class IndicatorExitTracker:
         tmp.replace(self.path)
 
 
-def _close_at_market(
+def close_at_market(
     *,
     client: MT5Client,
     config: WorkerConfig,
@@ -236,7 +236,7 @@ def run_indicator_exits(
             checked.pop(ticket, None)  # lock busy: retry this candle next loop
             continue
         try:
-            ok, retcode, fill = _close_at_market(
+            ok, retcode, fill = close_at_market(
                 client=client,
                 config=config,
                 settings=settings or {},
