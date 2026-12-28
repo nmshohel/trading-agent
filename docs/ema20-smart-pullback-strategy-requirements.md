@@ -892,6 +892,7 @@ Backtest with spread, slippage and swap (full strategy, variant D):
 | Last 183 days           | 3 trades, 66.7% win, +2.9R   | 13 trades, 53.8% win, +7.8R   |
 
 The last 183 days overlap the other two rows. The number of trades is far below the
-150 that section 0 asks for, so none of these results is proof in either direction.
+150 this specification asks for, so none of these results is proof in either direction.
 
-**Next step:** the demo forward test, comparing both strategies in Reports.
+**Next step:** the demo forward test, comparing both strategies in Reports.\
+**Live trading:** Disabled until manual approval and validation
