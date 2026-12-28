@@ -1,9 +1,10 @@
-"""Ema-20-Low-High: M5 breakout of an EMA20-of-highs / EMA20-of-lows channel.
+"""Ema-20-Low-High: breakout of an EMA20-of-highs / EMA20-of-lows channel.
 
-Rules (owner specification):
-  BUY   a closed M5 candle closes ABOVE EMA20(high)
-  SELL  a closed M5 candle closes BELOW EMA20(low)
-  Exit  BUY when an M5 candle closes below EMA20(low), SELL when one closes above
+Rules (owner specification), on the instrument's band timeframe
+(`InstrumentProfile.band_timeframe`: Gold M15, everything else M5):
+  BUY   a closed candle closes ABOVE EMA20(high)
+  SELL  a closed candle closes BELOW EMA20(low)
+  Exit  BUY when a candle closes below EMA20(low), SELL when one closes above
         EMA20(high). The exit is managed by `app.jobs.indicator_exit`, not by the TP.
   When  no instrument or session filter of its own: the owner's Instruments &
         Sessions setting decides which instruments may open trades and when (the
@@ -22,7 +23,7 @@ before closed inside it. Without it, any close beyond the band while flat enters
 so a trade stopped out mid-move would re-enter on the next candle.
 
 The trading system requires a stop on every order (lot size comes from its distance),
-so a protective SL sits beyond the opposite band (1.0 x ATR(M5) buffer, at least
+so a protective SL sits beyond the opposite band (1.0 x ATR buffer, at least
 1.5 x ATR from entry). The TP is parked far away (10R) so the band exit decides the trade.
 """
 
@@ -34,12 +35,13 @@ from typing import Any
 import pandas as pd
 
 from app.market.indicators import candles_to_dataframe, compute_adx, compute_ema
+from app.market.instruments import resolve_instrument_profile
 from app.mt5.market_data import CandleBar
 from app.strategy.mtf_base import Direction, MtfStrategyBase, atr_of, iso_z, quantize, utc
 from app.strategy.signal import SetupCandidate, StrategyContext, build_dedup_key
 
 STRATEGY_NAME = "Ema-20-Low-High"
-M5_SECONDS = 300
+BAND_TIMEFRAME_SECONDS = {"M5": 300, "M15": 900}
 # M5 candles the worker fetches for the EMA bands (entries and the exit job); the
 # long history lets the EMAs settle to the values a chart shows
 EMA_HISTORY_BARS = 720
@@ -123,12 +125,15 @@ class Ema20LowHighStrategy(MtfStrategyBase):
     def evaluate(self, ctx: StrategyContext) -> SetupCandidate | None:
         if not self.environment_ok(ctx):
             return None
-        bars = sorted(ctx.m5_history_bars or ctx.m5_bars, key=lambda b: b.candle_time)
+        tf = resolve_instrument_profile(ctx.symbol).band_timeframe
+        source = ctx.m15_bars if tf == "M15" else ctx.m5_history_bars or ctx.m5_bars
+        bars = sorted(source, key=lambda b: b.candle_time)
         if len(bars) < self.ema_period * 3:
             return None
         last = bars[-1]
-        # Act only on the M5 candle that just closed (the scan runs on M3 and M5 closes)
-        age = (utc(ctx.now_utc) - utc(last.candle_time)).total_seconds() - M5_SECONDS
+        # Act only on the candle that just closed (the scan runs on M3 and M5 closes)
+        elapsed = (utc(ctx.now_utc) - utc(last.candle_time)).total_seconds()
+        age = elapsed - BAND_TIMEFRAME_SECONDS[tf]
         if age < 0 or age > self.max_signal_age_seconds:
             return None
 
@@ -154,7 +159,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
         dedup_key = build_dedup_key(
             strategy_id=self.strategy_id,
             symbol=ctx.symbol,
-            timeframe="M5",
+            timeframe=tf,
             candle_time=last.candle_time,
             direction=direction,
         )
@@ -192,7 +197,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
             strategy_name=self.name,
             strategy_version=self.version,
             symbol=ctx.symbol,
-            timeframe="M5",
+            timeframe=tf,
             direction=direction,
             candle_time=last.candle_time,
             entry_reference=entry,
@@ -201,7 +206,7 @@ class Ema20LowHighStrategy(MtfStrategyBase):
             reward_risk=(abs(take_profit - entry) / risk).quantize(Decimal("0.01")),
             dedup_key=dedup_key,
             deterministic_reasons=[
-                f"M5 close {c1:.2f} {broke} (high {h1:.2f} / low {l1:.2f})",
+                f"{tf} close {c1:.2f} {broke} (high {h1:.2f} / low {l1:.2f})",
                 f"M15 trend filter: {self.m15_trend}",
                 *(
                     [f"Not sideways: M15 ADX >= {self.m15_adx_min:g}"]
@@ -209,16 +214,16 @@ class Ema20LowHighStrategy(MtfStrategyBase):
                     else []
                 ),
                 f"Protective SL beyond the opposite band at {stop}",
-                f"Exit on an M5 close {exit_band} (TP parked at {self.target_reward_risk}R)",
+                f"Exit on an {tf} close {exit_band} (TP parked at {self.target_reward_risk}R)",
             ],
             invalidation_rules=[
-                f"M5 candle closes {exit_band}",
+                f"{tf} candle closes {exit_band}",
                 f"Price reaches protective SL {stop}",
             ],
             indicators={
                 "emaHigh": round(h1, 5),
                 "emaLow": round(l1, 5),
-                "m5Atr": float(atr),
+                "atr": float(atr),
                 "exitRule": "EMA20_BAND_CLOSE",
                 "setupKey": dedup_key,
                 "breakCandle": iso_z(last.candle_time),

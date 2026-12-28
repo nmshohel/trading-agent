@@ -12,7 +12,7 @@ from app.jobs.indicator_exit import EXIT_RULE_STRATEGIES, IndicatorExitTracker, 
 from app.market.features import BlackoutWindowSpec
 from app.mt5.client import MT5Client
 from app.mt5.execution import proposal_comment
-from app.mt5.market_data import CandleBar
+from app.mt5.market_data import TIMEFRAME_MAP, CandleBar
 from app.queue.locks import ExecutionLockManager
 from app.strategy.ema_20_low_high import Ema20LowHighStrategy, ema_band_exit_due, ema_bands
 from app.strategy.registry import MULTI_SYMBOL_STRATEGIES, build_multi_symbol_strategy
@@ -20,7 +20,7 @@ from app.strategy.signal import StrategyContext
 from tests.test_phase7_execution import FakeMT5Execution, FakeRedis, _cfg
 
 D = Decimal
-SYMBOL = "XAUUSDm"
+SYMBOL = "BTCUSDm"  # bands on M5; Gold reads them on M15
 BREAK_BAR = datetime(2026, 12, 9, 13, 0, tzinfo=UTC)  # Wednesday, London/NY overlap
 FLAT = [2000.0 + (0.2 if i % 2 else -0.2) for i in range(100)]
 
@@ -275,3 +275,82 @@ def test_environment_blocks_spread_rollover_blackout_and_cooldown() -> None:
     assert strat.evaluate(base.model_copy(update={"blackouts": [blackout]})) is None
     cooldown = base.model_copy(update={"cooldown_until": now + timedelta(minutes=10)})
     assert strat.evaluate(cooldown) is None
+
+
+# ------------------------------------------------------------ Gold on M15
+def _gold_m15(last_close: float) -> list[CandleBar]:
+    """Rising M15 trend, 30 flat bars inside the band, then a bar closing at `last_close`."""
+    closes = [1900 + 0.4 * i for i in range(230)] + [1992.0] * 30 + [last_close]
+    n = len(closes)
+    return [
+        CandleBar(
+            symbol="XAUUSDm", timeframe="M15",
+            candle_time=BREAK_BAR - timedelta(minutes=15 * (n - 1 - i)),
+            open=D(f"{c:.2f}"), high=D(f"{c + 0.5:.2f}"), low=D(f"{c - 0.5:.2f}"),
+            close=D(f"{c:.2f}"), volume=D("100"),
+        )
+        for i, c in enumerate(closes)
+    ]
+
+
+def test_gold_enters_on_m15_and_ignores_m5_breaks() -> None:
+    strat = Ema20LowHighStrategy()
+    m5 = _bars(FLAT + [2003.0])
+    m15 = _gold_m15(1996.0)
+    at_close = BREAK_BAR + timedelta(minutes=15, seconds=20)
+    ctx = _ctx(m5, symbol="XAUUSDm", m15_bars=m15, now_utc=at_close,
+               current_bid=D("1996.00"), current_ask=D("1996.20"))
+    cand = strat.evaluate(ctx)
+    assert cand is not None and cand.direction == "BUY" and cand.timeframe == "M15"
+    assert ":M15:" in cand.dedup_key and "M15 close" in cand.deterministic_reasons[0]
+    # Five minutes later the M15 signal is stale; mid-candle there is none
+    late = ctx.model_copy(update={"now_utc": at_close + timedelta(minutes=5)})
+    assert strat.evaluate(late) is None
+    # An M5 break without an M15 one opens nothing on Gold
+    flat = _ctx(m5, symbol="XAUUSDm", m15_bars=_gold_m15(1992.0),
+                now_utc=BREAK_BAR + timedelta(minutes=5, seconds=20))
+    assert strat.evaluate(flat) is None
+
+
+class RatesByTimeframe(FakeMT5WithRates):
+    """M5 closes below the band; M15 closes at `m15_close`."""
+
+    def __init__(self, m15_close: float, last_start: datetime, **kw: Any) -> None:
+        super().__init__(FLAT + [1997.0], last_start, **kw)
+        self.requested: list[int] = []
+        start = last_start - timedelta(minutes=10)
+        closes = FLAT + [m15_close]
+        self.m15 = [
+            {**r, "time": int((start - timedelta(minutes=15 * (len(closes) - 1 - i))).timestamp()),
+             "high": max(r["open"], c) + 0.5, "low": min(r["open"], c) - 0.5, "close": c}
+            for i, (r, c) in enumerate(zip(self.rates, closes, strict=True))
+        ]
+
+    def copy_rates_from_pos(self, symbol: str, tf: int, start: int, count: int) -> Any:
+        self.requested.append(tf)
+        return (self.m15 if tf == TIMEFRAME_MAP["M15"] else self.rates)[-count:]
+
+
+def test_exit_follows_the_timeframe_of_the_trade(tmp_path: Path) -> None:
+    last = datetime(2026, 12, 9, 13, 55, tzinfo=UTC)  # the M15 bar starts at 13:45
+    cases: tuple[tuple[dict[str, str], float, int, str], ...] = (
+        ({"timeframe": "M15"}, 2000.0, 0, "M15"),  # M5 break alone: stays open
+        ({"timeframe": "M15"}, 1997.0, 1, "M15"),
+        ({}, 2000.0, 1, "M5"),  # tracked without a timeframe: still an M5 trade
+    )
+    for i, (extra, m15_close, expected, tf) in enumerate(cases):
+        comment = proposal_comment("prop_tf")
+        fake = RatesByTimeframe(
+            m15_close, last, positions=[_position(comment, opened=last - timedelta(minutes=60))]
+        )
+        tracker = IndicatorExitTracker(tmp_path / f"state{i}.json")
+        tracker.track(proposal_id="prop_tf", strategy="Ema-20-Low-High", symbol="XAUUSDc",
+                      direction="BUY", **extra)
+        closed = run_indicator_exits(
+            client=MT5Client(mt5_module=fake), api=FakeEventApi(), config=_cfg(),  # type: ignore[arg-type]
+            locks=ExecutionLockManager("redis://unused", redis_client=FakeRedis()),
+            tracker=IndicatorExitTracker(tmp_path / f"state{i}.json"), offset_seconds=0,
+            checked={}, now_utc=last + timedelta(minutes=5, seconds=10),
+        )
+        assert closed == expected, (extra, m15_close)
+        assert set(fake.requested) == {TIMEFRAME_MAP[tf]}

@@ -14,10 +14,10 @@ pytest
 
 Never commit `.env` or MT5 passwords. Store broker credentials in Windows Credential Manager.
 
-## Strategy: `Ema-20-Low-High` (M5)
+## Strategy: `Ema-20-Low-High` (Gold M15, Bitcoin M5)
 
 The only strategy (`app/strategy/ema_20_low_high.py`, registered in
-`app/strategy/registry.py`). The worker scans on every M3 and M5 candle close and acts on the M5
+`app/strategy/registry.py`). The worker scans on every M3 and M5 candle close and acts on the
 candle that just closed:
 
 | Step | Timeframe | Rule |
@@ -25,11 +25,11 @@ candle that just closed:
 | Instruments / time | — | no filter of its own: the Settings page's Instruments & Sessions decide which instruments trade and when |
 | Trend | M15 | BUY needs close > EMA50 > EMA200 with EMA50 rising; mirror for SELL |
 | Sideways filter | M15 | optional `m15AdxMin`: no entry while ADX(14) is below it (0 = off) |
-| Entry | M5 | BUY on the first close above EMA20(high), SELL on the first close below EMA20(low) |
-| Exit | M5 | BUY closes on an M5 close below EMA20(low), SELL on one above EMA20(high) (`app/jobs/indicator_exit.py`) |
+| Entry | Gold M15, others M5 | BUY on the first close above EMA20(high), SELL on the first close below EMA20(low) |
+| Exit | same as the entry | BUY closes on a close below EMA20(low), SELL on one above EMA20(high) (`app/jobs/indicator_exit.py`) |
 | Risk | — | protective SL beyond the opposite band (1 ATR buffer, at least 1.5 ATR); TP parked at 10R |
 
-100-day Gold replay (Sep–Dec 2026, band exit simulated): 66 trades, 30.3% win, +11.29R,
+With Gold still on M5 bands: 100-day Gold replay (Sep–Dec 2026, band exit simulated): 66 trades, 30.3% win, +11.29R,
 max DD 7.24R; with `m15AdxMin` 15: 53 trades, +12.22R, max DD 6.3R. Nov–Dec was negative
 either way. Validate on DEMO before trusting these numbers.
 

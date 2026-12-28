@@ -351,6 +351,7 @@ def run_multi_symbol_scan(
                         strategy=strategy.name,
                         symbol=symbol,
                         direction=str(proposal.get("direction")),
+                        timeframe=str((created.get("signal") or {}).get("timeframe", "M5")),
                     )
                 # Optimistically account for the new trade so later symbols in this
                 # cycle respect the global/symbol limits and correlation guard.

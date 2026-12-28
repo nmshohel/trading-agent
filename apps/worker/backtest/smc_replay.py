@@ -5,7 +5,7 @@ M3 candle with the same per-instrument rules the worker uses (sessions, weekend,
 rollover, spread caps, one position per symbol, per-symbol daily cap, cooldown,
 global daily trade cap), and manages exits on M1 bars (SL checked before TP).
 Strategies with an indicator exit (Ema-20-Low-High) also close on the
-first M5 candle close that fires their rule, at that close, like the worker's
+first candle close (on the entry timeframe) that fires their rule, at that close, like the worker's
 indicator-exit job.
 
 Results are reported in R multiples (1R = the risk of one trade), so they are
@@ -83,6 +83,7 @@ class _Open:
     grade: str
     spread: Decimal = Decimal("0")
     strategy: str = "Ema-20-Low-High"
+    timeframe: str = "M5"
 
 
 @dataclass
@@ -180,17 +181,21 @@ def _check_exit(pos: _Open, bar: CandleBar) -> tuple[Decimal, Literal["SL", "TP"
 
 
 def _rule_exit(
-    pos: _Open, bar: CandleBar, m5: list[CandleBar], m5_index: dict[datetime, int]
+    pos: _Open, bar: CandleBar, bars: list[CandleBar], index: dict[datetime, int]
 ) -> Decimal | None:
-    """Close price when `bar` (M1) ends an M5 candle that fires the strategy's exit rule."""
+    """Close price when `bar` (M1) ends an entry-timeframe candle that fires the exit rule.
+
+    `bars` / `index` are the candles of `pos.timeframe`.
+    """
+    minutes = 15 if pos.timeframe == "M15" else 5
     rule = EXIT_RULES.get(pos.strategy)
     end = bar.candle_time + timedelta(minutes=1)
-    if rule is None or end.minute % 5 != 0:
+    if rule is None or end.minute % minutes != 0:
         return None
-    i = m5_index.get(end - timedelta(minutes=5))
-    if i is None or m5[i].candle_time + timedelta(minutes=5) <= pos.opened_at:
+    i = index.get(end - timedelta(minutes=minutes))
+    if i is None or end <= pos.opened_at:
         return None
-    history = m5[max(0, i + 1 - EMA_HISTORY_BARS) : i + 1]
+    history = bars[max(0, i + 1 - EMA_HISTORY_BARS) : i + 1]
     if not rule[0](history, pos.direction):
         return None
     # Candles are BID prices; a SELL is closed at the ASK
@@ -223,7 +228,7 @@ def replay_symbols(
     # Pre-build timeframes and a global M3 event timeline across all symbols
     frames: dict[str, dict[str, list[CandleBar]]] = {}
     events: list[tuple[datetime, str, int]] = []
-    m5_index: dict[str, dict[datetime, int]] = {}
+    band_index: dict[tuple[str, str], dict[datetime, int]] = {}
     for sym, m1 in m1_by_symbol.items():
         m1s = sorted(m1, key=lambda b: b.candle_time)
         # Entry bars (M3 by default; 1 -> M1 entries on the raw M1 bars)
@@ -234,7 +239,8 @@ def replay_symbols(
             "M5": resample(m1s, 5, "M5"),
             "M15": resample(m1s, 15, "M15"),
         }
-        m5_index[sym] = {b.candle_time: k for k, b in enumerate(frames[sym]["M5"])}
+        for tf in ("M5", "M15"):
+            band_index[(sym, tf)] = {b.candle_time: k for k, b in enumerate(frames[sym][tf])}
         for i, b in enumerate(m3):
             events.append((b.candle_time + timedelta(minutes=entry_minutes), sym, i))
     events.sort()
@@ -266,7 +272,8 @@ def replay_symbols(
                     continue
                 hit = _check_exit(pos, bar)
                 if hit is None:
-                    rule_price = _rule_exit(pos, bar, f["M5"], m5_index[sym])
+                    band_tf = "M15" if pos.timeframe == "M15" else "M5"
+                    rule_price = _rule_exit(pos, bar, f[band_tf], band_index[(sym, band_tf)])
                     if rule_price is not None:
                         hit = (rule_price, "RULE")
                 if hit is not None:
@@ -369,6 +376,7 @@ def replay_symbols(
             grade=str(cand.indicators.get("grade", "?")),
             spread=spread,
             strategy=cand.strategy_name,
+            timeframe=cand.timeframe,
         )
         last_trade[sym] = now
         daily_total[day] += 1

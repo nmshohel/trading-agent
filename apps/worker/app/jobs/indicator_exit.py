@@ -3,9 +3,9 @@
 When the worker creates a proposal for such a strategy it records the proposal id
 here (persisted to disk, so a restart keeps managing open trades). Every loop the
 job looks at the bot's open MT5 positions; for a tracked one it waits for the next
-closed M5 candle after the fill and closes the position at market when the exit rule
-fires:
-  Ema-20-Low-High  BUY: M5 close below EMA20(low), SELL: M5 close above EMA20(high)
+closed candle after the fill, on the timeframe the trade was entered on (M5 or M15),
+and closes the position at market when the exit rule fires:
+  Ema-20-Low-High  BUY: close below EMA20(low), SELL: close above EMA20(high)
 
 The close goes straight to MT5 under the account execution lock. Position sync then
 reports the position as CLOSED to the API from the deal history, exactly like a TP
@@ -36,7 +36,13 @@ from app.mt5.execution import (
     TRADE_RETCODE_DONE_PARTIAL,
     proposal_comment,
 )
-from app.mt5.market_data import CandleBar, fetch_closed_candles, fetch_live_tick, mt5_epoch_to_utc
+from app.mt5.market_data import (
+    CandleBar,
+    SupportedTimeframe,
+    fetch_closed_candles,
+    fetch_live_tick,
+    mt5_epoch_to_utc,
+)
 from app.mt5.symbols import verify_symbol
 from app.queue.locks import ExecutionLockManager
 from app.strategy import ema_20_low_high
@@ -54,7 +60,11 @@ EXIT_RULES: dict[str, tuple[Callable[[list[CandleBar], Direction], bool], dict[s
     ),
 }
 EXIT_RULE_STRATEGIES = frozenset(EXIT_RULES)
-M5 = timedelta(minutes=5)
+# Candle length per entry timeframe; trades tracked before it was recorded are M5
+EXIT_TIMEFRAMES: dict[SupportedTimeframe, timedelta] = {
+    "M5": timedelta(minutes=5),
+    "M15": timedelta(minutes=15),
+}
 KEEP_DAYS = 14
 MAX_ATTEMPTS_PER_CANDLE = 3
 
@@ -72,13 +82,22 @@ class IndicatorExitTracker:
         except (OSError, ValueError):
             self._items = {}
 
-    def track(self, *, proposal_id: str, strategy: str, symbol: str, direction: str) -> None:
+    def track(
+        self,
+        *,
+        proposal_id: str,
+        strategy: str,
+        symbol: str,
+        direction: str,
+        timeframe: str = "M5",
+    ) -> None:
         with self._lock:
             self._items[proposal_comment(proposal_id)] = {
                 "proposalId": proposal_id,
                 "strategy": strategy,
                 "symbol": symbol,
                 "direction": direction,
+                "timeframe": timeframe,
                 "trackedAt": datetime.now(UTC).isoformat(),
             }
             self._prune()
@@ -163,9 +182,9 @@ def run_indicator_exits(
     attempts: dict[tuple[int, datetime], int] | None = None,
     now_utc: datetime | None = None,
 ) -> int:
-    """Close tracked positions whose exit rule fired on the latest closed M5 candle.
+    """Close tracked positions whose exit rule fired on the latest closed candle.
 
-    `checked` remembers the last M5 candle evaluated per ticket, so each candle is
+    `checked` remembers the last candle evaluated per ticket, so each candle is
     acted on once. Returns the number of positions closed.
     """
     if len(tracker) == 0:
@@ -178,28 +197,30 @@ def run_indicator_exits(
     attempts = attempts if attempts is not None else {}
     now = now_utc or datetime.now(UTC)
     closed = 0
-    bars_cache: dict[str, list[CandleBar]] = {}
+    bars_cache: dict[tuple[str, SupportedTimeframe], list[CandleBar]] = {}
     for pos in positions:
         info = tracker.lookup(str(getattr(pos, "comment", "")))
         if info is None or info.get("strategy") not in EXIT_RULE_STRATEGIES:
             continue
         symbol = str(pos.symbol)
         ticket = int(pos.ticket)
+        tf: SupportedTimeframe = "M15" if info.get("timeframe") == "M15" else "M5"
+        length = EXIT_TIMEFRAMES[tf]
         seen = checked.get(ticket)
-        # The candle after `seen` closes at seen + 10 min: nothing new to read before then
-        if seen is not None and now < seen + 2 * M5:
+        # The candle after `seen` closes at seen + 2 candles: nothing new to read before then
+        if seen is not None and now < seen + 2 * length:
             continue
-        if symbol not in bars_cache:
-            bars_cache[symbol] = fetch_closed_candles(
-                client, symbol, "M5", EMA_HISTORY_BARS, offset_seconds
+        if (symbol, tf) not in bars_cache:
+            bars_cache[(symbol, tf)] = fetch_closed_candles(
+                client, symbol, tf, EMA_HISTORY_BARS, offset_seconds
             )
-        bars = bars_cache[symbol]
+        bars = bars_cache[(symbol, tf)]
         if not bars:
             continue
         last = bars[-1]
         opened = mt5_epoch_to_utc(int(getattr(pos, "time", 0)), offset_seconds)
         # Only candles that closed after the fill count, each one once
-        if last.candle_time + M5 <= opened or checked.get(ticket) == last.candle_time:
+        if last.candle_time + length <= opened or checked.get(ticket) == last.candle_time:
             continue
         checked[ticket] = last.candle_time
         direction: Direction = (
@@ -231,8 +252,9 @@ def run_indicator_exits(
             "brokerPositionId": str(ticket),
             "strategy": info.get("strategy"),
             "direction": direction,
-            "m5Close": str(last.close),
-            "m5CandleTime": last.candle_time.isoformat(),
+            "timeframe": tf,
+            "candleClose": str(last.close),
+            "candleTime": last.candle_time.isoformat(),
             "retcode": retcode,
             "fillPrice": fill,
         }
@@ -240,7 +262,7 @@ def run_indicator_exits(
             closed += 1
             message = (
                 f"{symbol} {direction} #{ticket} closed by {info.get('strategy')} exit: "
-                f"M5 close {last.close} {exit_labels[direction]}"
+                f"{tf} close {last.close} {exit_labels[direction]}"
             )
             logger.info(message, extra={"extra_data": meta})
             api.send_event(severity="INFO", message=message, metadata=meta)

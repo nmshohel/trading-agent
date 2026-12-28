@@ -202,6 +202,7 @@ def run_market_scan(
             result["poiKey"] = str(poi_key)
         result["signal"] = {
             "direction": candidate.direction,
+            "timeframe": candidate.timeframe,
             "entry": payload["entry"],
             "stopLoss": payload["stopLoss"],
             "takeProfit": payload["takeProfit"],

@@ -28,6 +28,8 @@ class InstrumentProfile:
     weekend_closed: bool
     # Instruments in the same group move together: never stack same-direction risk.
     correlation_group: str
+    # Candles the Ema-20-Low-High bands, entry and exit are read on
+    band_timeframe: Literal["M5", "M15"] = "M5"
 
 
 GOLD_PROFILE = InstrumentProfile(
@@ -39,6 +41,7 @@ GOLD_PROFILE = InstrumentProfile(
     enforce_rollover=True,
     weekend_closed=True,
     correlation_group="METALS",
+    band_timeframe="M15",
 )
 
 SILVER_PROFILE = InstrumentProfile(
