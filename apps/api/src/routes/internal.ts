@@ -252,7 +252,12 @@ export interface InternalWorkerRepository {
   ): Promise<{ id: string; candleTime: string }>;
   syncRiskSnapshots?(
     payload: RiskSnapshotsSyncPayload,
-  ): Promise<{ dailyId: string; weeklyId: string }>;
+  ): Promise<{
+    dailyId: string;
+    weeklyId: string;
+    dailyNewlyTripped: boolean;
+    weeklyNewlyTripped: boolean;
+  }>;
   createProposal?(
     payload: CreateInternalProposalPayload,
   ): Promise<
@@ -403,16 +408,16 @@ export function createInternalRouter(opts: {
         return;
       }
       const synced = await opts.repo.syncRiskSnapshots(payload);
-      if (payload.dailyTripped || payload.weeklyTripped) {
+      if (synced.dailyNewlyTripped || synced.weeklyNewlyTripped) {
         await opts.repo.publishSseEvent({
           id: crypto.randomUUID(),
           type: "risk.alert",
           timestamp: new Date().toISOString(),
           data: {
-            code: payload.weeklyTripped
+            code: synced.weeklyNewlyTripped
               ? "WEEKLY_LOSS_LIMIT"
               : "DAILY_LOSS_LIMIT",
-            message: payload.weeklyTripped
+            message: synced.weeklyNewlyTripped
               ? "Weekly loss limit reached — manual review & reset required"
               : "Daily loss limit reached — new trades paused until next broker day",
             severity: "CRITICAL",

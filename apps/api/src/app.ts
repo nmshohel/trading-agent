@@ -485,12 +485,13 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
               date: dayDate,
             },
           },
+          // The start moves with deposits and withdrawals, so it is updated too
           update: {
+            startingEquity: payload.startingDailyEquity,
             currentEquity: payload.currentEquity,
             realizedPnl: payload.realizedDailyPnl,
             unrealizedPnl: payload.unrealizedPnl,
             lossLimit: payload.dailyLossLimit,
-            ...(payload.dailyTripped ? { isTripped: true, trippedAt: now } : {}),
           },
           create: {
             brokerAccountId: payload.brokerAccountId,
@@ -500,8 +501,6 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
             realizedPnl: payload.realizedDailyPnl,
             unrealizedPnl: payload.unrealizedPnl,
             lossLimit: payload.dailyLossLimit,
-            isTripped: payload.dailyTripped,
-            trippedAt: payload.dailyTripped ? now : null,
           },
           select: { id: true },
         }),
@@ -513,11 +512,11 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
             },
           },
           update: {
+            startingEquity: payload.startingWeeklyEquity,
             currentEquity: payload.currentEquity,
             realizedPnl: payload.realizedWeeklyPnl,
             unrealizedPnl: payload.unrealizedPnl,
             lossLimit: payload.weeklyLossLimit,
-            ...(payload.weeklyTripped ? { isTripped: true, trippedAt: now } : {}),
           },
           create: {
             brokerAccountId: payload.brokerAccountId,
@@ -527,14 +526,34 @@ function createPrismaInternalRepo(sseHub: SseHub): InternalWorkerRepository {
             realizedPnl: payload.realizedWeeklyPnl,
             unrealizedPnl: payload.unrealizedPnl,
             lossLimit: payload.weeklyLossLimit,
-            isTripped: payload.weeklyTripped,
-            trippedAt: payload.weeklyTripped ? now : null,
           },
           select: { id: true },
         }),
       ]);
 
-      return { dailyId: daily.id, weeklyId: weekly.id };
+      // Only the first report of a trip counts: it sets the time and raises the alert.
+      // A weekly trip after a reset needs a new reset.
+      const [dailyTrip, weeklyTrip] = await Promise.all([
+        payload.dailyTripped
+          ? prisma.dailyRiskSnapshot.updateMany({
+              where: { id: daily.id, isTripped: false },
+              data: { isTripped: true, trippedAt: now },
+            })
+          : null,
+        payload.weeklyTripped
+          ? prisma.weeklyRiskSnapshot.updateMany({
+              where: { id: weekly.id, isTripped: false },
+              data: { isTripped: true, trippedAt: now, resetAt: null },
+            })
+          : null,
+      ]);
+
+      return {
+        dailyId: daily.id,
+        weeklyId: weekly.id,
+        dailyNewlyTripped: (dailyTrip?.count ?? 0) > 0,
+        weeklyNewlyTripped: (weeklyTrip?.count ?? 0) > 0,
+      };
     },
 
     async createProposal(payload) {

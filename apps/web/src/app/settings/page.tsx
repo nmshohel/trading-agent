@@ -718,8 +718,10 @@ export default function SettingsPage() {
                 Weekly Loss Limit Manual Review &amp; Reset
               </h2>
               <p className="text-xs text-slate-400">
-                If the 2.0% weekly loss limit trips, enter a review note (min 10
-                characters) to audit and reset.
+                If the weekly loss limit trips, enter a review note (min 10
+                characters) to audit and reset. The reset works once the loss is
+                back under the limit; otherwise the lock ends with the week
+                (Monday 06:00 AM BD time).
               </p>
               <div className="flex flex-wrap gap-2">
                 <input

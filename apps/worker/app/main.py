@@ -25,6 +25,7 @@ from app.jobs.indicator_exit import (
 from app.jobs.market_scan import run_market_scan
 from app.jobs.position_sync import run_position_sync
 from app.jobs.proposal_expiry import run_proposal_expiry
+from app.jobs.risk_limits import RiskLimitSync
 from app.jobs.strategy_guards import StrategyGuards, resolve_blocked_signals
 from app.market.candles import CandleSyncTracker, QuoteThrottler
 from app.market.features import parse_blackouts
@@ -491,6 +492,8 @@ def run_once(
     pubsub: SseEventPublisher | None = None,
     throttlers: dict[str, QuoteThrottler] | None = None,
     tracker: CandleSyncTracker | None = None,
+    risk_sync: RiskLimitSync | None = None,
+    notifier: TelegramNotifier | None = None,
 ) -> tuple[str | None, int, dict[str, datetime], list[str]]:
     """Connect to MT5, verify account & symbols, sync market data, and send heartbeat."""
     client.ensure_connected()
@@ -574,6 +577,15 @@ def run_once(
             config=config,
             broker_account_id=str(broker_account_id),
             server_offset_seconds=offset_seconds,
+        )
+    if risk_sync is not None:
+        risk_sync.run(
+            client=client,
+            api=api,
+            config=config,
+            runtime=runtime,
+            offset_seconds=offset_seconds,
+            notifier=notifier,
         )
 
     logger.info(
@@ -716,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
         exit_checked: dict[int, datetime] = {}
         exit_attempts: dict[tuple[int, datetime], int] = {}
         guards = StrategyGuards()
+        risk_sync = RiskLimitSync()
         last_setup_results = time.monotonic()
         broker_account_id: str | None = None
         offset_seconds = 0
@@ -728,7 +741,7 @@ def main(argv: list[str] | None = None) -> int:
                 if now - last_full_sync >= 10.0:
                     previous_offset = offset_seconds
                     broker_account_id, offset_seconds, latest_by_symbol, symbols = run_once(
-                        config, client, api, pubsub, throttlers, tracker
+                        config, client, api, pubsub, throttlers, tracker, risk_sync, notifier
                     )
                     reset_candle_marks_on_offset_change(
                         previous_offset,
